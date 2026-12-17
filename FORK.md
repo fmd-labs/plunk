@@ -1814,10 +1814,12 @@ still applies after it, and a fork image deployed again later finds its own migr
 is not older than the upstream image it replaces. Rows written while the upstream image runs carry the fork columns'
 defaults or `NULL`, and have no rows in the fork's tables.
 
-A fork migration that failed blocks every later `migrate deploy`, upstream's included (`P3009`), so an upstream image
-restarts in a loop as well. Prisma runs a migration in one transaction on Postgres, so the failed one left nothing
-behind: mark it rolled back first, from either image's migrations folder,
-`npx prisma migrate resolve --rolled-back <migration name> --schema packages/db/prisma/schema.prisma`.
+A failed migration blocks later deploys, including upstream's (`P3009`). Keep writers stopped. Check
+`_prisma_migrations`, the schema and the affected rows before you retry. Earlier migrations stay applied.
+In particular, the domain collision check runs **after** the migration that drops `projects.secret`.
+If the failed migration left no changes and you have fixed the cause, mark only that migration rolled back
+with `pnpm --filter @plunk/db exec prisma migrate resolve --rolled-back <migration name>` before retrying.
+The [resolve command](https://www.prisma.io/docs/cli/migrate/resolve) updates migration history. It cannot undo SQL.
 
 ## Rollback notes
 
