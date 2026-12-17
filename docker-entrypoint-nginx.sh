@@ -13,11 +13,18 @@ if [ "$SERVICE" != "all" ]; then
     exit 1
 fi
 
-# Run database migrations
-echo "🗄️  Running database migrations..."
-# Call Prisma binary directly for fastest startup (avoids pnpm workspace resolution and npx overhead)
-# The Prisma client and schema are already available from the build
-if ! /app/node_modules/.bin/prisma migrate deploy --schema=/app/packages/db/prisma/schema.prisma; then
+# D45: never apply a migration while the outgoing application can still write.
+case "${PLUNK_ROLLING-false}" in
+    true) migration=status ;;
+    false) migration=deploy ;;
+    *) echo "PLUNK_ROLLING must be true or false" >&2; exit 1 ;;
+esac
+echo "Running prisma migrate $migration..."
+if ! /app/node_modules/.bin/prisma migrate "$migration" --schema=/app/packages/db/prisma/schema.prisma; then
+  if [ "$migration" = status ]; then
+    echo "Rolling startup refused. Check migration status and review compatibility before upgrading." >&2
+    exit 1
+  fi
   echo ""
   echo "❌ ERROR: Database migration failed!"
   echo "   The container cannot start with failed migrations."
@@ -29,7 +36,7 @@ if ! /app/node_modules/.bin/prisma migrate deploy --schema=/app/packages/db/pris
   echo ""
   exit 1
 fi
-echo "✅ Database migrations completed successfully"
+echo "✅ Database migrations up to date"
 
 # Setup nginx configuration and source it to get env vars
 . /app/docker/nginx/setup-nginx.sh
@@ -114,6 +121,7 @@ module.exports = {
     },
     {
       name: 'worker',
+      kill_timeout: process.env.PLUNK_ROLLING === 'true' ? 120000 : undefined,
       script: '/app/apps/api/dist/jobs/worker.js',
       cwd: '/app',
       instances: 1,
@@ -202,7 +210,7 @@ module.exports = {
         WIKI_URI: '${WIKI_URI}'
       }
     }
-  ]
+  ].filter(app => app.name !== 'nginx' || process.env.PLUNK_ROLLING !== 'true')
 };
 PMEOF
 
@@ -220,4 +228,7 @@ echo "🚀 Starting all services..."
 echo ""
 
 # Start all services with PM2
+if [ "${PLUNK_ROLLING:-false}" = true ]; then
+    exec node /app/docker/nginx/rolling.mjs
+fi
 exec pm2-runtime start /tmp/ecosystem.config.js

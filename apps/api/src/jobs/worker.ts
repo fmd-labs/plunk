@@ -3,8 +3,12 @@
  * Run separately from the API in production: node dist/jobs/worker.js
  */
 
+import {createServer} from 'node:http';
+
 import type {Worker} from 'bullmq';
 import signale from 'signale';
+
+import {prisma} from '../database/prisma.js';
 
 import {apiKeyExpiryJob} from './api-key-expiry-processor.js';
 import {apiRequestCleanupJob} from './api-request-cleanup-processor.js';
@@ -55,6 +59,8 @@ const jobs: AnyJobDefinition[] = [
 ];
 
 const workers: Worker[] = [];
+const rolling = process.env.PLUNK_ROLLING === 'true';
+let stopping = false;
 
 async function start() {
   // The fork release smoke test counts both starts and successful initializations.
@@ -65,13 +71,44 @@ async function start() {
   signale.success(`[WORKER] All workers started successfully (${workers.length})`);
 
   // Each schedule on its own, so one failure cannot leave the others unregistered
+  let schedulesReady = true;
   for (const job of jobs.filter(j => j.schedule)) {
     try {
       await registerSchedule(job);
       signale.info(`[WORKER] Scheduled ${job.queue.name} (${job.schedule})`);
     } catch (error) {
+      schedulesReady = false;
       signale.error(`[WORKER] Failed to schedule ${job.queue.name}:`, error);
     }
+  }
+
+  // The rolling image probes this loopback port. A missing schedule or
+  // disconnected consumer must not qualify a replacement for handoff.
+  if (rolling) {
+    if (!schedulesReady) {
+      // Let PM2 restart and retry registration after closing active jobs.
+      await stop(1);
+      return;
+    }
+    await Promise.all(workers.map(worker => worker.waitUntilReady()));
+    let pending = false;
+    createServer(async (_, response) => {
+      // Avoid building a backlog of probes during a database or Redis outage.
+      if (pending || stopping) {
+        response.writeHead(503).end();
+        return;
+      }
+      pending = true;
+      try {
+        await prisma.$queryRaw`SELECT 1`;
+        await (await emailJob.queue.client).ping();
+        response.writeHead(!stopping && workers.every(worker => worker.isRunning()) ? 200 : 503).end();
+      } catch {
+        response.writeHead(503).end();
+      } finally {
+        pending = false;
+      }
+    }).listen(8083, '127.0.0.1');
   }
 
   // Not awaited: index builds can take a long time and must not hold up job processing
@@ -79,7 +116,13 @@ async function start() {
 }
 
 async function stop(exitCode: number) {
-  await Promise.allSettled(workers.map(worker => worker.close()));
+  if (stopping) return;
+  stopping = true;
+  const results = await Promise.allSettled(workers.map(worker => worker.close()));
+  if (results.some(result => result.status === 'rejected')) {
+    signale.error('[WORKER] Failed to stop all workers cleanly');
+    process.exit(1);
+  }
   signale.info('[WORKER] All workers stopped');
   process.exit(exitCode);
 }
@@ -99,5 +142,5 @@ process.on('unhandledRejection', reason => {
 
 start().catch(error => {
   signale.error('[WORKER] Failed to start workers:', error);
-  process.exit(1);
+  void stop(1);
 });

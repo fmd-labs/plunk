@@ -48,16 +48,40 @@ via [GitHub Sponsors](https://github.com/sponsors/driaug).
 ## Self-hosting Plunk
 
 Use the version in [docker-compose.yml](docker-compose.yml) and pin its digest from the
-[release table](FORK.md#releases). The image runs migrations at startup. Before upgrading from 0.18,
+[release table](FORK.md#releases). By default the image runs migrations at startup. Before upgrading from 0.18,
 read the [migration and rollback notes](FORK.md#rollback-notes). The old application requires a column
 that upstream removes. Back up PostgreSQL and verify that the backup restores before you upgrade.
+
+### Rolling HTTP deployments
+
+Use `PLUNK_ROLLING=true` on both application containers only after you verify that their schemas, queue
+jobs and recurring schedules are compatible. Set it directly on the image. The bundled Compose stack
+uses fixed ports and container names and does not support overlapping deployments. This procedure
+does not drain SMTP connections. Keep SMTP ports private.
+
+1. Use the same external PostgreSQL and Redis for both containers. Allow capacity for both sets of
+   connections and workers. A candidate can consume jobs before it receives HTTP traffic.
+2. Check migration history first. Rolling startup runs `prisma migrate status` and exits on error.
+   If migrations are pending, leave the current image running. Review and rehearse the migration and
+   rollback separately. Never switch off the check to force a rollout.
+3. Use port 80 inside the container network. Configure the proxy to check `GET /ready` every 2 seconds
+   with a timeout of at most 3 seconds. Set the container stop timeout to at least 210 seconds.
+   Wait for the new container to answer 200 and verify the public routes before retiring the old one.
+4. Send SIGTERM to the old container. It returns 503 on `/ready` for 15 seconds while serving traffic,
+   then gives nginx 60 seconds to finish requests and PM2 up to 120 seconds to drain the worker.
+   Check for `[WORKER] All workers stopped` and verify queue progress on the replacement. If shutdown
+   exceeded a limit, check delivery records before any retry. An interrupted send can have reached SES.
+
+Run `node scripts/fork/test-rolling.mjs IMAGE` against the candidate digest before promotion.
+It uses an internal Docker network, a disposable database and Redis, a slow HTTP request and a real
+maintenance job. It does not test the external proxy or mail delivery.
 
 ## Working on this fork
 
 Use Node.js 24.22.1 or later in the 24 series and the pnpm version in [package.json](package.json).
 Run `corepack enable pnpm` with Node 24, then `pnpm install --frozen-lockfile`. Keep the lockfile in sync.
 The API and BullMQ worker run as separate processes. The API accepts a send, PostgreSQL records the
-email, Redis queues the job, and the worker submits it to SES. An HTTP health check only tests the API.
+email, Redis queues the job, and the worker submits it to SES. `/health` only tests the API.
 Check the worker, queue and email statuses separately.
 
 ### Local setup

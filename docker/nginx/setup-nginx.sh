@@ -48,7 +48,20 @@ export WIKI_URI="${WIKI_URI:-${PROTOCOL}://${WIKI_DOMAIN}}"
 # Generate nginx configuration from template
 echo "📝 Generating nginx configuration..."
 
-envsubst '${NGINX_PORT} ${API_DOMAIN} ${DASHBOARD_DOMAIN} ${LANDING_DOMAIN} ${WIKI_DOMAIN} ${SMTP_DOMAIN}' \
+# D45: the same path works with a proxy probe on any of the four HTTP hosts.
+export ROLLING_LOCATION=''
+if [ "${PLUNK_ROLLING:-false}" = true ]; then
+    ROLLING_LOCATION='location = /ready {
+        access_log off;
+        add_header Cache-Control no-store always;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_pass http://127.0.0.1:8082;
+    }'
+fi
+
+envsubst '${NGINX_PORT} ${API_DOMAIN} ${DASHBOARD_DOMAIN} ${LANDING_DOMAIN} ${WIKI_DOMAIN} ${SMTP_DOMAIN} ${ROLLING_LOCATION}' \
     < /app/docker/nginx/nginx.conf.template \
     > "${NGINX_CONF_D}/plunk.conf"
 
