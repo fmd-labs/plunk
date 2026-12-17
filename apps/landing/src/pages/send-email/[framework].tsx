@@ -20,7 +20,7 @@ import type {Example, Framework} from '../../content/frameworks';
 import {WIKI_URI} from '../../lib/constants';
 
 const steps: Step[] = [
-  {title: 'Create a project', body: 'Sign up for free and copy your secret key from the project settings.'},
+  {title: 'Create a project', body: 'Sign up for free and create a secret key in the project settings.'},
   {title: 'Verify your domain', body: 'Add the DNS records Plunk shows you. It checks them and tells you when you can send.'},
   {title: 'Send', body: 'Use the API or your framework’s mailer, below. Every email shows up in the dashboard.'},
 ];
@@ -43,7 +43,7 @@ function ExampleSection({title, example}: {title: string; example: Example & {in
 export default function SendEmailWith({framework: f}: {framework: Framework}) {
   const url = `https://www.useplunk.com/send-email/${f.slug}`;
   const title = `How to Send Email with ${f.name} | Plunk`;
-  const description = `Send transactional email from ${f.name} with one API call or over SMTP. Copy-paste examples, no SDK to install, $0.001 per email.`;
+  const description = `Send transactional email from ${f.name} with one API call or over SMTP. Copy-paste examples, no SDK to install, €0.001 per email.`;
   const api = <ExampleSection title={'Send with the API'} example={f.api} />;
   const smtp = <ExampleSection title={`Send with ${f.name} over SMTP`} example={f.smtp} />;
   const others = FRAMEWORKS.filter(other => other.slug !== f.slug);
@@ -88,7 +88,7 @@ export default function SendEmailWith({framework: f}: {framework: Framework}) {
             </>
           }
           subtitle={f.intro}
-          docsHref={`${WIKI_URI}/concepts/transactional-emails`}
+          docsHref={`${WIKI_URI}/transactional-emails`}
           docsLabel={'API docs'}
           artifact={<TransactionalSnippet />}
         />

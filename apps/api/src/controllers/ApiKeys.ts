@@ -1,20 +1,19 @@
 import {Controller, Delete, Get, Middleware, Post} from '@overnightjs/core';
+import {ScopedApiKeySchemas, UtilitySchemas} from '@plunk/shared';
 import type {NextFunction, Request, Response} from 'express';
-import {ApiKeySchemas, UtilitySchemas} from '@plunk/shared';
-import type {AuthResponse} from '@plunk/types';
 
-import {NotAllowed} from '../exceptions/index.js';
 import {requireAuth, requireEmailVerified} from '../middleware/auth.js';
-import {ApiKeyService} from '../services/ApiKeyService.js';
+import {sessionUserId} from '../middleware/authContext.js';
+import {dashboardOnly} from '../middleware/permissions.js';
 import {MembershipService} from '../services/MembershipService.js';
+import {MfaService} from '../services/MfaService.js';
+import {ScopedApiKeyService} from '../services/ScopedApiKeyService.js';
 import {CatchAsync} from '../utils/asyncHandler.js';
 
-/** Keys are managed by people in the dashboard, never with an API key. */
-function personOf(auth: AuthResponse): string {
-  if (auth.type !== 'jwt' || !auth.userId) {
-    throw new NotAllowed('API keys are managed in the dashboard');
-  }
-  return auth.userId;
+async function authorizeChange(req: Request, res: Response) {
+  const userId = sessionUserId(res);
+  await MembershipService.requireAdminAccess(userId, res.locals.auth.projectId);
+  await MfaService.requireRecentStepUp(req, userId);
 }
 
 /** Scoped API keys of the authenticated project (fork D37): every member sees them, admins create and revoke. */
@@ -25,13 +24,10 @@ export class ApiKeys {
    * The project's keys, revoked ones included, without secrets
    */
   @Get('')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, dashboardOnly, requireEmailVerified])
   @CatchAsync
   public async list(req: Request, res: Response, _next: NextFunction) {
-    const auth = res.locals.auth;
-    personOf(auth);
-
-    return res.status(200).json(await ApiKeyService.list(auth.projectId));
+    return res.status(200).json(await ScopedApiKeyService.list(res.locals.auth.projectId));
   }
 
   /**
@@ -39,14 +35,13 @@ export class ApiKeys {
    * Create a key: `{ name, scopes }`. The response holds its secret, shown this once.
    */
   @Post('')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, dashboardOnly, requireEmailVerified])
   @CatchAsync
   public async create(req: Request, res: Response, _next: NextFunction) {
-    const auth = res.locals.auth;
-    await MembershipService.requireAdminAccess(personOf(auth), auth.projectId);
-    const input = ApiKeySchemas.create.parse(req.body);
+    await authorizeChange(req, res);
+    const input = ScopedApiKeySchemas.create.parse(req.body);
 
-    return res.status(201).json(await ApiKeyService.create(auth.projectId, input));
+    return res.status(201).json(await ScopedApiKeyService.create(res.locals.auth.projectId, input));
   }
 
   /**
@@ -54,13 +49,12 @@ export class ApiKeys {
    * Revoke a key: its next request is refused. It stays listed, for the campaigns and templates it names.
    */
   @Delete(':id')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, dashboardOnly, requireEmailVerified])
   @CatchAsync
   public async revoke(req: Request, res: Response, _next: NextFunction) {
-    const auth = res.locals.auth;
-    await MembershipService.requireAdminAccess(personOf(auth), auth.projectId);
+    await authorizeChange(req, res);
     const {id} = UtilitySchemas.id.parse(req.params);
 
-    return res.status(200).json(await ApiKeyService.revoke(auth.projectId, id));
+    return res.status(200).json(await ScopedApiKeyService.revoke(res.locals.auth.projectId, id));
   }
 }

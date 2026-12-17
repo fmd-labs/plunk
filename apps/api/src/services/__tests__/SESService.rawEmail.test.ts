@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi, type Mock} from 'vitest';
 
-import {buildRawEmail, sendRawEmail, ses} from '../SESService';
+import {buildRawMessage} from '../../utils/mime.js';
+import {sendRawEmail, ses} from '../SESService';
 
 vi.mock('@aws-sdk/client-ses', () => {
   const SESMock = vi.fn();
@@ -39,11 +40,9 @@ const GOLDEN: GoldenCase[] = [
     name: 'HTML body with a derived text part',
     params: {
       from: {name: 'Acme', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {
-        subject: 'Welcome aboard',
-        html: '<h1>Welcome</h1><p>Grüße! Read the <a href="https://acme.test/docs">docs</a>.</p>',
-      },
+      to: {email: 'ada@example.com'},
+      subject: 'Welcome aboard',
+      html: '<h1>Welcome</h1><p>Grüße! Read the <a href="https://acme.test/docs">docs</a>.</p>',
       // What the email worker passes for an email without attachments.
       attachments: null,
     },
@@ -76,26 +75,22 @@ const GOLDEN: GoldenCase[] = [
     ],
   },
   {
-    name: 'named recipients, reply-to, extra headers and a hand-written text part',
+    name: 'named recipient, reply-to and extra headers',
     params: {
       from: {name: 'Acme Support', email: 'support@acme.test'},
-      to: [{name: 'Ada Lovelace', email: 'ada@example.com'}, {email: 'bob@example.com'}],
-      content: {
-        subject: 'Your ticket',
-        html: '<p>We replied to your ticket.</p>',
-        text: 'We replied to your ticket.',
-      },
+      to: {name: 'Ada Lovelace', email: 'ada@example.com'},
+      subject: 'Your ticket',
+      html: '<p>We replied to your ticket.</p>',
       reply: 'tickets@acme.test',
       headers: {'List-Unsubscribe': '<https://acme.test/unsubscribe>', 'X-Entity-Ref-ID': 'ticket-42'},
       tracking: false,
     },
     source: 'support@acme.test',
-    destinations: ['ada@example.com', 'bob@example.com'],
+    destinations: ['ada@example.com'],
     configurationSetName: 'no-tracking-set',
     mime: [
       'From: Acme Support <support@acme.test>',
-      'To: Ada Lovelace <ada@example.com>,',
-      ' bob@example.com',
+      'To: Ada Lovelace <ada@example.com>',
       'Reply-To: tickets@acme.test',
       'Subject: Your ticket',
       'MIME-Version: 1.0',
@@ -121,8 +116,9 @@ const GOLDEN: GoldenCase[] = [
     name: 'HTML without readable text',
     params: {
       from: {name: 'Acme', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Banner', html: '<img src="https://acme.test/banner.png">'},
+      to: {email: 'ada@example.com'},
+      subject: 'Banner',
+      html: '<img src="https://acme.test/banner.png">',
     },
     source: 'hello@acme.test',
     destinations: ['ada@example.com'],
@@ -148,8 +144,9 @@ const GOLDEN: GoldenCase[] = [
     name: 'regular attachment',
     params: {
       from: {name: 'Acme', email: 'billing@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Invoice 42', html: '<p>Your invoice is attached.</p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Invoice 42',
+      html: '<p>Your invoice is attached.</p>',
       attachments: [{filename: 'invoice.txt', content: 'SW52b2ljZSA0Mg==', contentType: 'text/plain'}],
     },
     source: 'billing@acme.test',
@@ -192,8 +189,9 @@ const GOLDEN: GoldenCase[] = [
     name: 'inline image without a content ID',
     params: {
       from: {name: 'Acme', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Logo', html: '<p>Hi <img src="cid:logo.png"></p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Logo',
+      html: '<p>Hi <img src="cid:logo.png"></p>',
       attachments: [{filename: 'logo.png', content: PIXEL_PNG, contentType: 'image/png', disposition: 'inline'}],
     },
     source: 'hello@acme.test',
@@ -238,8 +236,9 @@ const GOLDEN: GoldenCase[] = [
     name: 'inline image and regular attachment',
     params: {
       from: {name: 'Acme', email: 'billing@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Invoice 43', html: '<p><img src="cid:logo"> Your invoice is attached.</p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Invoice 43',
+      html: '<p><img src="cid:logo"> Your invoice is attached.</p>',
       attachments: [
         {filename: 'invoice.txt', content: 'SW52b2ljZSA0Mw==', contentType: 'text/plain', disposition: 'attachment'},
         {filename: 'logo.png', content: PIXEL_PNG, contentType: 'image/png', contentId: 'logo', disposition: 'inline'},
@@ -309,12 +308,7 @@ describe('SES raw email', () => {
 
   describe.each(GOLDEN)('$name', golden => {
     it('builds the expected message', () => {
-      expect(buildRawEmail(golden.params)).toEqual({
-        source: golden.source,
-        destinations: golden.destinations,
-        configurationSetName: golden.configurationSetName,
-        mime: golden.mime.join('\n'),
-      });
+      expect(buildRawMessage(golden.params)).toEqual(golden.mime.join('\n'));
       expect(ses.sendRawEmail).not.toHaveBeenCalled();
     });
 

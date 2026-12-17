@@ -1,5 +1,5 @@
 import {KeyRound} from 'lucide-react';
-import {useApiKeys} from '../lib/hooks/useApiKeys';
+import {useScopedApiKeys} from '../lib/hooks/useApiKeys';
 
 interface KeyAttributionProps {
   createdByKeyId?: string | null;
@@ -14,7 +14,7 @@ export function KeyAttribution({createdByKeyId, updatedByKeyId}: KeyAttributionP
   // A key's new item names it as both creator and last change: "Created with" it, until another key changes it.
   const changedByAnother = Boolean(updatedByKeyId) && updatedByKeyId !== createdByKeyId;
   const keyId = changedByAnother ? updatedByKeyId : createdByKeyId;
-  const {data: keys} = useApiKeys(Boolean(keyId));
+  const {data: keys} = useScopedApiKeys(Boolean(keyId));
   if (!keyId || !keys) {
     return null;
   }

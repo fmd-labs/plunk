@@ -26,10 +26,11 @@ describe('email send retries', () => {
     vi.stubEnv('EMAIL_SEND_BACKOFF_MS', '5000');
     vi.resetModules();
 
-    const queues = await import('../../services/QueueService');
+    const queues = await import('../../jobs/queues.js');
+    const {QueueService: configured} = await import('../../services/QueueService');
 
     try {
-      const job = await queues.QueueService.queueEmail(randomUUID(), EmailSourceType.TRANSACTIONAL);
+      const job = await configured.queueEmail(randomUUID(), EmailSourceType.TRANSACTIONAL);
       await job.remove();
 
       expect(job.opts).toMatchObject({attempts: 6, backoff: {type: 'exponential', delay: 5000}});

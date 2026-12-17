@@ -1,5 +1,3 @@
-import type {Language} from './languages.js';
-// Static imports for all translation files
 import enTranslations from './locales/en.json' with {type: 'json'};
 import nlTranslations from './locales/nl.json' with {type: 'json'};
 import frTranslations from './locales/fr.json' with {type: 'json'};
@@ -17,12 +15,15 @@ import zhCNTranslations from './locales/zh-CN.json' with {type: 'json'};
 import jaTranslations from './locales/ja.json' with {type: 'json'};
 import svTranslations from './locales/sv.json' with {type: 'json'};
 import cyTranslations from './locales/cy.json' with {type: 'json'};
+import ltTranslations from './locales/lt.json' with {type: 'json'};
+import lvTranslations from './locales/lv.json' with {type: 'json'};
+import etTranslations from './locales/et.json' with {type: 'json'};
+import arTranslations from './locales/ar.json' with {type: 'json'};
+import trTranslations from './locales/tr.json' with {type: 'json'};
 
 export {
   SUPPORTED_LANGUAGES,
-  DEFAULT_LANGUAGE,
   isValidLanguageCode,
-  getLanguageByCode,
   type Language,
 } from './languages.js';
 
@@ -41,7 +42,6 @@ export interface Translations {
   };
 }
 
-// Static mapping of language codes to translations
 const translationsMap: Record<string, Translations> = {
   'en': enTranslations,
   'nl': nlTranslations,
@@ -60,9 +60,13 @@ const translationsMap: Record<string, Translations> = {
   'ja': jaTranslations,
   'sv': svTranslations,
   'cy': cyTranslations,
+  'lt': ltTranslations,
+  'lv': lvTranslations,
+  'et': etTranslations,
+  'ar': arTranslations,
+  'tr': trTranslations,
 };
 
-// In-memory cache for loaded translations
 const translationCache = new Map<string, Translations>();
 
 /**
@@ -70,12 +74,10 @@ const translationCache = new Map<string, Translations>();
  * Uses static imports for reliable resolution
  */
 export async function loadTranslations(languageCode: string): Promise<Translations> {
-  // Check cache first
   if (translationCache.has(languageCode)) {
     return translationCache.get(languageCode)!;
   }
 
-  // Get translations from static map
   const translations = translationsMap[languageCode];
 
   if (translations) {
@@ -83,7 +85,6 @@ export async function loadTranslations(languageCode: string): Promise<Translatio
     return translations;
   }
 
-  // Fallback to English if language not found
   console.warn(`Translation file not found for ${languageCode}, falling back to English`);
   if (languageCode !== 'en') {
     return loadTranslations('en');
@@ -101,7 +102,6 @@ export function loadTranslationsSync(languageCode: string): Translations {
     return translationCache.get(languageCode)!;
   }
 
-  // Get translations from static map
   const translations = translationsMap[languageCode];
 
   if (translations) {
@@ -109,7 +109,6 @@ export function loadTranslationsSync(languageCode: string): Translations {
     return translations;
   }
 
-  // Fallback to English if language not found
   if (languageCode !== 'en') {
     return loadTranslationsSync('en');
   }
@@ -138,16 +137,13 @@ export function getTranslation(translations: Translations, path: string): string
     value = value?.[key];
     if (value === undefined) {
       console.warn(`Translation key not found: ${path}`);
-      return path; // Return the key itself as fallback
+      return path;
     }
   }
 
   return typeof value === 'string' ? value : path;
 }
 
-/**
- * Translation helper class for easier use
- */
 export class Translator {
   private translations: Translations;
   private languageCode: string;
@@ -171,17 +167,11 @@ export class Translator {
   }
 }
 
-/**
- * Create a translator instance for a given language (async)
- */
 export async function createTranslator(languageCode: string): Promise<Translator> {
   const translations = await loadTranslations(languageCode);
   return new Translator(translations, languageCode);
 }
 
-/**
- * Create a translator instance for a given language (sync)
- */
 export function createTranslatorSync(languageCode: string): Translator {
   const translations = loadTranslationsSync(languageCode);
   return new Translator(translations, languageCode);

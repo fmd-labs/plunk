@@ -2,39 +2,36 @@
  * Background Job: Email Processor
  * Processes individual emails from the queue (for all sources: transactional, campaign, workflow)
  *
- * This is the only send path. `EmailService.sendEmail` used to hold a second copy of it, tested
- * while this one was not, and the two had drifted; it has been removed. The behaviour those tests
- * claimed to cover -- PENDING → SENDING → SENT, the failure transition, send idempotency, and
- * attachments reaching SES -- is implemented here. Integration tests exercise it through real
- * queue jobs; keep new assertions on this path rather than reviving a second send implementation.
+ * This is the only send path. Tests exercise processEmailJob with both real and
+ * simulated queue jobs to cover claims, retries and recovery after SES acceptance.
  *
  * Scheduled transactional emails (`delivery.at`) arrive here as SCHEDULED when their delayed
  * job fires, or from the scheduled-email sweep when that job was lost.
  */
 
 import {CampaignStatus, type Email, EmailStatus, TemplateType} from '@plunk/db';
-import {isMailboxSimulatorAddress} from '@plunk/shared';
-import type {SendEmailJobData} from '@plunk/types';
-import {DelayedError, type Job, UnrecoverableError, Worker} from 'bullmq';
+import {isMailboxSimulatorAddress, templateVariables} from '@plunk/shared';
+import {EMAIL_EVENTS} from '@plunk/types';
+import type {SendEmailJobData} from './jobData.js';
+import {defineJob} from './job.js';
+import {emailQueue} from './queues.js';
+import {emailUnits} from '../services/BillingLimitService.js';
+import {buildRawMessage, type MimeAttachment} from '../utils/mime.js';
+import {DelayedError, type Job, UnrecoverableError} from 'bullmq';
 import signale from 'signale';
 
-import {
-  EMAIL_RATE_LIMIT_PER_SECOND,
-  EMAIL_WORKER_CONCURRENCY,
-  EMAIL_WORKER_MAX_CONCURRENCY,
-} from '../app/constants.js';
+import {EMAIL_RATE_LIMIT_PER_SECOND, EMAIL_WORKER_CONCURRENCY, EMAIL_WORKER_MAX_CONCURRENCY} from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
 import {CampaignService} from '../services/CampaignService.js';
 import {classifyEmail, isInternalHeader, LAYOUT_HEADER, TEMPLATING_HEADER} from '../services/EmailHeaderService.js';
 import {assembleEmail} from '../services/EmailAssembly.js';
-import {EmailService} from '../services/EmailService.js';
+import {EmailService, resolveRecipient} from '../services/EmailService.js';
 import {EventService} from '../services/EventService.js';
 import {LayoutService} from '../services/LayoutService.js';
 import {linkVariables, listManagementUrls} from '../services/ListManagementUrls.js';
 import {MeterService} from '../services/MeterService.js';
-import {emailQueue} from '../services/QueueService.js';
 import {SecurityService} from '../services/SecurityService.js';
-import {buildRawEmail, getSendingQuota, submitRawEmail} from '../services/SESService.js';
+import {getSendingQuota, sendRaw} from '../services/SESService.js';
 import {ThrottleService} from '../services/ThrottleService.js';
 import {classifySendFailure, SES_OUTCOME_UNKNOWN} from '../utils/sesSendFailure.js';
 
@@ -454,15 +451,8 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
     return;
   }
 
-  // Parse custom headers from JSON
-  const customHeaders =
-    email.headers && typeof email.headers === 'object' && !Array.isArray(email.headers)
-      ? (email.headers as Record<string, string>)
-      : undefined;
-
-  // Check for custom recipient override in headers. Resolved before the try so the
-  // catch can stamp `simulated` when it persists an accepted message itself.
-  const recipientEmail = customHeaders?.['X-Plunk-Recipient-Override'] || email.contact.email;
+  // The override also determines whether a recovered send counted for reputation.
+  const {recipient: recipientEmail, headers: customHeaders} = resolveRecipient(email.contact.email, email.headers);
 
   let acceptedBySes: SesAcceptance | undefined = recoveredAcceptance;
   let acceptanceCheckpointed = recoveredAcceptance !== undefined;
@@ -524,21 +514,20 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
       await bestEffort(emailId, 'Counting the campaign send', () => CampaignService.countCampaignSent(campaignId));
     }
 
-    // Record usage for billing (pay-per-email)
-    // Uses email ID as idempotency key to prevent double-charging on retries
-    // Charge 2 emails if attachments are present
-    const customer = email.project.customer;
-    if (customer) {
-      const hasAttachments = email.attachments && Array.isArray(email.attachments) && email.attachments.length > 0;
-      const emailCount = hasAttachments ? 2 : 1;
-      await bestEffort(emailId, 'Recording usage', () =>
-        MeterService.recordEmailSent(customer, emailCount, `email_${emailId}`),
-      );
-    }
+    await bestEffort(emailId, 'Recording usage', () =>
+      MeterService.recordDelivered({
+        projectId: email.projectId,
+        customer: email.project.customer,
+        sourceType: email.sourceType,
+        units: emailUnits(email.attachments as unknown[] | null),
+        idempotencyKey: `email_${emailId}`,
+        countsForReputation: !isMailboxSimulatorAddress(recipientEmail),
+      }),
+    );
 
     // Track event (this will trigger workflows)
     await bestEffort(emailId, 'Tracking email.sent', () =>
-      EventService.trackEvent(email.projectId, 'email.sent', email.contactId, email.id, {
+      EventService.trackEvent(email.projectId, EMAIL_EVENTS.sent, email.contactId, email.id, {
         subject,
         from: email.from,
         fromName: email.fromName,
@@ -576,7 +565,6 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
   try {
     // Everything up to building the message runs before the email is claimed, so a failure in it
     // leaves the email PENDING for the next attempt.
-    const contactData = (email.contact.data as Record<string, unknown>) || {};
     // Fork (D33): where the email's list-management links point, Plunk's pages or the project's URL template.
     const links = listManagementUrls({
       contact: email.contact,
@@ -594,13 +582,7 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
             subject: email.subject,
             body: email.body,
             escapeHtml: email.project.escapeVariables,
-            data: {
-              ...contactData,
-              id: email.contact.id,
-              email: email.contact.email,
-              data: contactData,
-              ...linkVariables(links),
-            },
+            data: templateVariables(email.contact, linkVariables(links)),
           });
     subject = formattedEmail.subject;
 
@@ -656,29 +638,18 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
     const compiledHtml = assembled.html;
     const outboundHeaders = assembled.headers;
 
-    // Build recipient with name if available
-    const recipient: {name?: string; email: string} | string = email.toName
-      ? {name: email.toName, email: recipientEmail}
-      : recipientEmail;
-
     // Determine tracking based on project settings and email type
     const shouldTrack = EmailService.shouldTrackEmail(email.project.tracking, email.sourceType);
 
     if (!acceptedBySes) {
-      const message = buildRawEmail({
-        from: {
-          name: fromName,
-          email: fromEmail,
-        },
-        to: typeof recipient === 'string' ? [recipient] : [{name: recipient.name, email: recipient.email}],
-        content: {
-          subject: formattedEmail.subject,
-          html: compiledHtml,
-        },
+      const raw = buildRawMessage({
+        from: {name: fromName, email: fromEmail},
+        to: {name: email.toName ?? undefined, email: recipientEmail},
+        subject: formattedEmail.subject,
+        html: compiledHtml,
         reply: email.replyTo || undefined,
         headers: outboundHeaders,
-        tracking: shouldTrack,
-        attachments: email.attachments as {filename: string; content: string; contentType: string}[] | null,
+        attachments: email.attachments as MimeAttachment[] | null,
       });
 
       // Check for phishing/dangerous content before sending. Only on the job's first run, as
@@ -686,16 +657,17 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
       // email would count as another detection towards disabling the project.
       const phishingCheck =
         (job.attemptsStarted ?? 1) <= 1
-          ? await SecurityService.checkPhishingContent(
-              email.projectId,
-              email.project.name,
-              email.from,
-              formattedEmail.subject,
-              compiledHtml,
-            )
-          : {shouldDisable: false, confidence: 0};
+          ? await SecurityService.checkEmailContent({
+              project: email.project,
+              fromEmail: email.from,
+              recipientEmail,
+              templateSubject: email.subject,
+              subject: formattedEmail.subject,
+              html: compiledHtml,
+            })
+          : undefined;
 
-      if (phishingCheck.shouldDisable) {
+      if (phishingCheck?.shouldDisable && phishingCheck.category !== 'legitimate') {
         // Record this email's failure before disabling the project: disabling fails every PENDING
         // email of the project as "Project is disabled", this one included, and the write below
         // would then find nothing to record. The project is disabled and the job ends even when
@@ -710,12 +682,7 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
           },
         );
 
-        await SecurityService.disableProjectForPhishing(
-          email.projectId,
-          formattedEmail.subject,
-          phishingCheck.confidence,
-          'Phishing content detected',
-        );
+        await SecurityService.disableProjectForPhishing(email.projectId, phishingCheck.category, phishingCheck.finding);
 
         if (recorded) {
           await reportTerminalFailure(email, policyError, {reason: 'phishing_blocked', attempts: job.attemptsMade + 1});
@@ -762,7 +729,13 @@ export async function processEmailJob(job: Job<SendEmailJobData>, token?: string
       // database work. If Postgres is unavailable, the retry can finalize
       // this exact message without submitting it again.
       submitted = true;
-      const result = await submitRawEmail(message);
+      const result = await sendRaw({
+        raw,
+        source: fromEmail,
+        destination: recipientEmail,
+        tracking: shouldTrack,
+        projectId: email.projectId,
+      });
       acceptedBySes = {messageId: result.messageId, sentAt: new Date()};
       acceptanceCheckpointed = await checkpointSesAcceptance(job, acceptedBySes);
     }
@@ -915,41 +888,14 @@ export async function settleFailedJob(job: Job<SendEmailJobData>, error: Error):
   }
 }
 
-export async function createEmailWorker() {
-  // Fetch the rate limit (from env, AWS, or default)
-  const rateLimit = await getEmailRateLimit();
-  const concurrency = deriveWorkerConcurrency(rateLimit);
-  signale.info(
-    `[EMAIL-PROCESSOR] Worker concurrency: ${concurrency} (rate limit: ${rateLimit}/s)`,
-  );
-  const worker = new Worker<SendEmailJobData>(
-    emailQueue.name,
-    processEmailJob,
-    {
-      connection: emailQueue.opts.connection,
-      concurrency,
-      limiter: {
-        max: rateLimit, // Max emails per second (from env, AWS SES quota, or default)
-        duration: 1000,
-      },
-    },
-  );
-
-  worker.on('completed', job => {
-    signale.info(`[EMAIL-PROCESSOR] Job ${job.id} completed`);
-  });
-
-  worker.on('failed', (job, err) => {
-    signale.error(`[EMAIL-PROCESSOR] Job ${job?.id} failed:`, err.message);
-    // Only a job that failed for good has finished; one that failed an attempt is retried.
-    if (job?.finishedOn) {
-      void settleFailedJob(job, err);
-    }
-  });
-
-  worker.on('error', err => {
-    signale.error('[EMAIL-PROCESSOR] Worker error:', err);
-  });
-
-  return worker;
-}
+export const emailJob = defineJob<SendEmailJobData>({
+  queue: emailQueue,
+  process: processEmailJob,
+  onFailed: settleFailedJob,
+  settings: async () => {
+    const rateLimit = await getEmailRateLimit();
+    const concurrency = deriveWorkerConcurrency(rateLimit);
+    signale.info(`[EMAIL] Worker concurrency: ${concurrency} (rate limit: ${rateLimit}/s)`);
+    return {concurrency, limiter: {max: rateLimit, duration: 1000}};
+  },
+});

@@ -1,6 +1,6 @@
 import {CampaignStatus, EmailStatus} from '@plunk/db';
-import type {SendEmailJobData} from '@plunk/types';
-import {toPrismaJson} from '@plunk/types';
+import type {SendEmailJobData} from '../../jobs/jobData.js';
+import {toPrismaJson} from '../../database/json.js';
 import {DelayedError, type Job, UnrecoverableError} from 'bullmq';
 import {simpleParser} from 'mailparser';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -9,13 +9,13 @@ import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {prisma as runtimePrisma} from '../../database/prisma.js';
 import {CampaignService} from '../../services/CampaignService.js';
 import {EventService} from '../../services/EventService.js';
-import {QueueService} from '../../services/QueueService.js';
+import {ProjectStatusService} from '../../services/ProjectStatusService.js';
 import {SecurityService} from '../../services/SecurityService.js';
 import {processEmailJob, settleFailedJob} from '../email-processor';
 
 const sesMocks = vi.hoisted(() => ({
   getSendingQuota: vi.fn(),
-  submitRawEmail: vi.fn(),
+  sendRaw: vi.fn(),
 }));
 
 // Messages are built for real; only the submission to SES is faked.
@@ -26,7 +26,7 @@ vi.mock('../../services/SESService.js', async importOriginal => ({
 
 vi.mock('../../services/MeterService.js', () => ({
   MeterService: {
-    recordEmailSent: vi.fn().mockResolvedValue(undefined),
+    recordDelivered: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -81,7 +81,7 @@ describe('processEmailJob', () => {
 
   beforeEach(async () => {
     sesMocks.getSendingQuota.mockReset();
-    sesMocks.submitRawEmail.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
+    sesMocks.sendRaw.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
     contactId = (await factories.createContact({projectId})).id;
@@ -93,7 +93,7 @@ describe('processEmailJob', () => {
 
     await processEmailJob(asJob(job));
 
-    expect(sesMocks.submitRawEmail).toHaveBeenCalledTimes(1);
+    expect(sesMocks.sendRaw).toHaveBeenCalledTimes(1);
     const stored = await prisma.email.findUniqueOrThrow({where: {id: email.id}});
     expect(stored.status).toBe(EmailStatus.SENT);
     expect(stored.messageId).toBe('ses-message-id');
@@ -103,7 +103,7 @@ describe('processEmailJob', () => {
 
   it('does nothing when the email no longer exists', async () => {
     await expect(processEmailJob(asJob(fakeJob('00000000-0000-4000-8000-000000000000')))).resolves.toBeUndefined();
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
   });
 
   it('does not send an email that is no longer pending', async () => {
@@ -115,7 +115,7 @@ describe('processEmailJob', () => {
 
     await processEmailJob(asJob(fakeJob(email.id)));
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     const stored = await prisma.email.findUniqueOrThrow({where: {id: email.id}});
     expect(stored.messageId).toBe('earlier-message-id');
   });
@@ -127,7 +127,7 @@ describe('processEmailJob', () => {
 
     await processEmailJob(asJob(fakeJob(email.id)));
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     const stored = await prisma.email.findUniqueOrThrow({where: {id: email.id}});
     expect(stored.status).toBe(EmailStatus.FAILED);
     expect(stored.error).toBe('Project is disabled');
@@ -135,8 +135,8 @@ describe('processEmailJob', () => {
 
   /** The message the job handed to SES, as a mail client reads it. */
   async function submittedMessage() {
-    const [message] = sesMocks.submitRawEmail.mock.calls[0] as [{mime: string}];
-    return simpleParser(message.mime);
+    const [message] = sesMocks.sendRaw.mock.calls[0] as [{raw: string}];
+    return simpleParser(message.raw);
   }
 
   it('sends an email with templating off as it was written', async () => {
@@ -187,7 +187,7 @@ describe('processEmailJob outcomes', () => {
   let contactId: string;
 
   beforeEach(async () => {
-    sesMocks.submitRawEmail.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
+    sesMocks.sendRaw.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
     contactId = (await factories.createContact({projectId})).id;
@@ -211,7 +211,7 @@ describe('processEmailJob outcomes', () => {
   it('keeps the email PENDING for another attempt when SES throttles', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
     const throttled = sesAnswer('Throttling', 400);
-    sesMocks.submitRawEmail.mockRejectedValueOnce(throttled);
+    sesMocks.sendRaw.mockRejectedValueOnce(throttled);
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBe(throttled);
 
@@ -220,7 +220,7 @@ describe('processEmailJob outcomes', () => {
 
   it('keeps the email PENDING when the connection to SES was never made', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockRejectedValueOnce(transportError('ECONNREFUSED'));
+    sesMocks.sendRaw.mockRejectedValueOnce(transportError('ECONNREFUSED'));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toThrow('ECONNREFUSED');
 
@@ -230,7 +230,7 @@ describe('processEmailJob outcomes', () => {
   it('fails the email once its attempts are exhausted', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
     const unavailable = sesAnswer('ServiceUnavailable', 503);
-    sesMocks.submitRawEmail.mockRejectedValueOnce(unavailable);
+    sesMocks.sendRaw.mockRejectedValueOnce(unavailable);
 
     await expect(processEmailJob(asJob(fakeJob(email.id, {attemptsMade: 2, attempts: 3})))).rejects.toBe(unavailable);
 
@@ -239,7 +239,7 @@ describe('processEmailJob outcomes', () => {
 
   it('fails an email SES rejects, without another attempt', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
+    sesMocks.sendRaw.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
@@ -253,7 +253,7 @@ describe('processEmailJob outcomes', () => {
       campaignId: campaign.id,
     });
     // What the SDK raises when the connection drops after the request went out.
-    sesMocks.submitRawEmail.mockRejectedValueOnce(transportError('ECONNRESET', 'TimeoutError'));
+    sesMocks.sendRaw.mockRejectedValueOnce(transportError('ECONNRESET', 'TimeoutError'));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
@@ -277,7 +277,7 @@ describe('processEmailJob outcomes', () => {
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(await stored(email.id)).toMatchObject({
       status: EmailStatus.FAILED,
       error: 'SES outcome unknown: an earlier attempt stopped while sending it; not retried to avoid a duplicate',
@@ -364,7 +364,7 @@ describe('processEmailJob outcomes', () => {
 
     await processEmailJob(asJob(job), 'worker-token');
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(await stored(email.id)).toMatchObject({status: EmailStatus.SENT, messageId: 'ses-late', error: null});
   });
 
@@ -388,10 +388,8 @@ describe('processEmailJob outcomes', () => {
   it('checks an email for phishing on the first run of its job only', async () => {
     const first = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
     const retried = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    const check = vi.spyOn(SecurityService, 'checkPhishingContent');
-    sesMocks.submitRawEmail
-      .mockResolvedValueOnce({messageId: 'ses-first'})
-      .mockResolvedValueOnce({messageId: 'ses-retried'});
+    const check = vi.spyOn(SecurityService, 'checkEmailContent');
+    sesMocks.sendRaw.mockResolvedValueOnce({messageId: 'ses-first'}).mockResolvedValueOnce({messageId: 'ses-retried'});
 
     await processEmailJob(asJob(fakeJob(first.id)));
     await processEmailJob(asJob(fakeJob(retried.id, {attemptsMade: 1, attemptsStarted: 2})));
@@ -405,7 +403,7 @@ describe('processEmailJob outcomes', () => {
     const unreachable = Object.assign(new Error("Can't reach database server at `postgres:5432`"), {
       name: 'PrismaClientInitializationError',
     });
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockRejectedValueOnce(unreachable);
+    vi.spyOn(SecurityService, 'checkEmailContent').mockRejectedValueOnce(unreachable);
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBe(unreachable);
 
@@ -426,7 +424,7 @@ describe('processEmailJob outcomes', () => {
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toThrow();
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect((await stored(email.id)).status).toBe(EmailStatus.PENDING);
     // The message is built before the email is claimed, so it was never marked SENDING.
     expect(updates.mock.calls.some(([args]) => args.data.status === EmailStatus.SENDING)).toBe(false);
@@ -434,17 +432,17 @@ describe('processEmailJob outcomes', () => {
 
   it('does not send an email another run claimed first, and looks at it again once that run is over', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockImplementationOnce(async () => {
+    vi.spyOn(SecurityService, 'checkEmailContent').mockImplementationOnce(async () => {
       // Another run of the same email claims it while this one runs its checks.
       await prisma.email.update({where: {id: email.id}, data: {status: EmailStatus.SENDING}});
-      return {isPhishing: false, confidence: 0, shouldDisable: false};
+      return {category: 'legitimate' as const, finding: '', confidence: 0, shouldDisable: false};
     });
     const job = fakeJob(email.id);
     const before = Date.now();
 
     await expect(processEmailJob(asJob(job), 'worker-token')).rejects.toBeInstanceOf(DelayedError);
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect((await stored(email.id)).status).toBe(EmailStatus.SENDING);
     expect(job.moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'worker-token');
     // It may send the email once that run is over, so it keeps its place.
@@ -461,7 +459,7 @@ describe('processEmailJob outcomes', () => {
 
     await expect(processEmailJob(asJob(job), 'worker-token')).rejects.toBeInstanceOf(DelayedError);
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(await stored(email.id)).toMatchObject({status: EmailStatus.PENDING, error: null});
   });
 
@@ -480,24 +478,24 @@ describe('processEmailJob outcomes', () => {
 
   it('ends the job when another run sent the email first', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockImplementationOnce(async () => {
+    vi.spyOn(SecurityService, 'checkEmailContent').mockImplementationOnce(async () => {
       await prisma.email.update({
         where: {id: email.id},
         data: {status: EmailStatus.SENT, sentAt: new Date(), messageId: 'ses-other-run'},
       });
-      return {isPhishing: false, confidence: 0, shouldDisable: false};
+      return {category: 'legitimate' as const, finding: '', confidence: 0, shouldDisable: false};
     });
     const job = fakeJob(email.id);
 
     await expect(processEmailJob(asJob(job), 'worker-token')).resolves.toBeUndefined();
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(job.moveToDelayed).not.toHaveBeenCalled();
   });
 
   it('waits to record a message SES accepted while the database fails, without spending an attempt', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockImplementationOnce(async () => {
+    sesMocks.sendRaw.mockImplementationOnce(async () => {
       // The claim succeeded; both writes of the acceptance fail.
       vi.spyOn(runtimePrisma.email, 'updateMany')
         .mockRejectedValueOnce(new Error('database unavailable'))
@@ -554,14 +552,14 @@ describe('processEmailJob outcomes', () => {
       status: EmailStatus.PENDING,
       campaignId: campaign.id,
     });
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockImplementationOnce(async () => {
+    vi.spyOn(SecurityService, 'checkEmailContent').mockImplementationOnce(async () => {
       await CampaignService.cancel(projectId, campaign.id);
-      return {isPhishing: false, confidence: 0, shouldDisable: false};
+      return {category: 'legitimate' as const, finding: '', confidence: 0, shouldDisable: false};
     });
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).resolves.toBeUndefined();
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(await stored(email.id)).toMatchObject({status: EmailStatus.FAILED, error: 'Campaign cancelled'});
   });
 
@@ -570,7 +568,7 @@ describe('processEmailJob outcomes', () => {
     {case: 'on its last attempt', attemptsMade: 2},
   ])("leaves another run's claim alone when it fails before claiming, $case", async ({attemptsMade}) => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockImplementationOnce(async () => {
+    vi.spyOn(SecurityService, 'checkEmailContent').mockImplementationOnce(async () => {
       // Another run of the same email claims it, then this run fails before its own claim.
       await prisma.email.update({where: {id: email.id}, data: {status: EmailStatus.SENDING}});
       throw new Error('connection pool timeout');
@@ -580,7 +578,7 @@ describe('processEmailJob outcomes', () => {
       'connection pool timeout',
     );
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(await stored(email.id)).toMatchObject({status: EmailStatus.SENDING, error: null});
   });
 
@@ -590,7 +588,7 @@ describe('processEmailJob outcomes', () => {
       status: EmailStatus.PENDING,
       campaignId: campaign.id,
     });
-    sesMocks.submitRawEmail.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
+    sesMocks.sendRaw.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
@@ -604,7 +602,7 @@ describe('processEmailJob outcomes', () => {
       campaignId: campaign.id,
     });
     const trackEvent = vi.spyOn(EventService, 'trackEvent');
-    sesMocks.submitRawEmail.mockImplementationOnce(async () => {
+    sesMocks.sendRaw.mockImplementationOnce(async () => {
       // Another run records the email while this run's first write fails.
       await prisma.email.update({
         where: {id: email.id},
@@ -624,8 +622,9 @@ describe('processEmailJob outcomes', () => {
 
   it('marks the email failed before disabling its project for phishing', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockResolvedValueOnce({
-      isPhishing: true,
+    vi.spyOn(SecurityService, 'checkEmailContent').mockResolvedValueOnce({
+      category: 'phishing',
+      finding: 'test',
       confidence: 0.99,
       shouldDisable: true,
     });
@@ -637,13 +636,14 @@ describe('processEmailJob outcomes', () => {
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
     expect(statusWhenDisabling).toEqual([EmailStatus.FAILED]);
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
   });
 
   it('disables the project and ends the job for phishing even when recording the failure fails', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockResolvedValueOnce({
-      isPhishing: true,
+    vi.spyOn(SecurityService, 'checkEmailContent').mockResolvedValueOnce({
+      category: 'phishing',
+      finding: 'test',
       confidence: 0.99,
       shouldDisable: true,
     });
@@ -654,7 +654,7 @@ describe('processEmailJob outcomes', () => {
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
     expect(disable).toHaveBeenCalledOnce();
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     // Not recorded by this run, so not reported by it either.
     expect(await prisma.event.count({where: {emailId: email.id, name: 'email.failed'}})).toBe(0);
   });
@@ -665,11 +665,11 @@ describe('processEmailJob outcomes', () => {
       status: EmailStatus.PENDING,
       campaignId: campaign.id,
     });
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockImplementationOnce(async () => {
+    vi.spyOn(SecurityService, 'checkEmailContent').mockImplementationOnce(async () => {
       // Another run claims the email, then the campaign is cancelled, while this one runs its checks.
       await prisma.email.update({where: {id: email.id}, data: {status: EmailStatus.SENDING}});
       await prisma.campaign.update({where: {id: campaign.id}, data: {status: CampaignStatus.CANCELLED}});
-      return {isPhishing: false, confidence: 0, shouldDisable: false};
+      return {category: 'legitimate' as const, finding: '', confidence: 0, shouldDisable: false};
     });
     const job = fakeJob(email.id);
 
@@ -677,7 +677,7 @@ describe('processEmailJob outcomes', () => {
     await expect(processEmailJob(asJob(job), 'worker-token')).rejects.toBeInstanceOf(DelayedError);
 
     expect(job.moveToDelayed).toHaveBeenCalledOnce();
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(await stored(email.id)).toMatchObject({status: EmailStatus.SENDING, error: null});
   });
 
@@ -704,7 +704,7 @@ describe('processEmailJob outcomes', () => {
 
     await processEmailJob(asJob(job));
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     expect(await stored(email.id)).toMatchObject({
       status: EmailStatus.SENT,
       messageId: 'ses-earlier',
@@ -848,7 +848,7 @@ describe('email.failed', () => {
   let contactId: string;
 
   beforeEach(async () => {
-    sesMocks.submitRawEmail.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
+    sesMocks.sendRaw.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
     contactId = (await factories.createContact({projectId})).id;
@@ -864,7 +864,7 @@ describe('email.failed', () => {
 
   it('reports an email SES rejects, with what failed and why', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
+    sesMocks.sendRaw.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
 
     await expect(processEmailJob(asJob(fakeJob(email.id, {attemptsMade: 1})))).rejects.toBeInstanceOf(
       UnrecoverableError,
@@ -891,7 +891,7 @@ describe('email.failed', () => {
 
   it('reports an email whose attempts are exhausted', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockRejectedValueOnce(sesAnswer('ServiceUnavailable', 503));
+    sesMocks.sendRaw.mockRejectedValueOnce(sesAnswer('ServiceUnavailable', 503));
 
     await expect(processEmailJob(asJob(fakeJob(email.id, {attemptsMade: 2, attempts: 3})))).rejects.toThrow();
 
@@ -900,7 +900,7 @@ describe('email.failed', () => {
 
   it('reports an email whose outcome at SES is unknown', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockRejectedValueOnce(transportError('ECONNRESET', 'TimeoutError'));
+    sesMocks.sendRaw.mockRejectedValueOnce(transportError('ECONNRESET', 'TimeoutError'));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
@@ -931,7 +931,7 @@ describe('email.failed', () => {
       templateId: template.id,
       campaignId: campaign.id,
     });
-    sesMocks.submitRawEmail.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
+    sesMocks.sendRaw.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
 
@@ -940,7 +940,7 @@ describe('email.failed', () => {
 
   it('fails the email as it would without the report when reporting it fails', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
+    sesMocks.sendRaw.mockRejectedValueOnce(sesAnswer('MessageRejected', 400));
     vi.spyOn(EventService, 'trackEvent').mockRejectedValueOnce(new Error('event store unavailable'));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toBeInstanceOf(UnrecoverableError);
@@ -960,8 +960,9 @@ describe('email.failed', () => {
 
   it('reports an email blocked for phishing', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    vi.spyOn(SecurityService, 'checkPhishingContent').mockResolvedValueOnce({
-      isPhishing: true,
+    vi.spyOn(SecurityService, 'checkEmailContent').mockResolvedValueOnce({
+      category: 'phishing',
+      finding: 'test',
       confidence: 0.99,
       shouldDisable: true,
     });
@@ -984,7 +985,7 @@ describe('email.failed', () => {
 
   it('does not report an email it will try again', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockRejectedValueOnce(sesAnswer('Throttling', 400));
+    sesMocks.sendRaw.mockRejectedValueOnce(sesAnswer('Throttling', 400));
 
     await expect(processEmailJob(asJob(fakeJob(email.id)))).rejects.toThrow();
 
@@ -993,7 +994,7 @@ describe('email.failed', () => {
 
   it('does not report an email another run recorded first', async () => {
     const email = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockImplementationOnce(async () => {
+    sesMocks.sendRaw.mockImplementationOnce(async () => {
       await prisma.email.update({where: {id: email.id}, data: {status: EmailStatus.FAILED, error: 'other run'}});
       throw sesAnswer('MessageRejected', 400);
     });
@@ -1012,7 +1013,7 @@ describe('email.failed', () => {
     const pending = await factories.createEmail(projectId, contactId, {status: EmailStatus.PENDING});
 
     await processEmailJob(asJob(fakeJob(cancelled.id)));
-    await QueueService.cancelAllProjectJobs(projectId);
+    await ProjectStatusService.pause(projectId, 'MANUAL');
 
     expect(await stored(cancelled.id)).toMatchObject({status: EmailStatus.FAILED, error: 'Campaign cancelled'});
     expect(await stored(pending.id)).toMatchObject({status: EmailStatus.FAILED, error: 'Project is disabled'});

@@ -1,7 +1,7 @@
 import {SES} from '@aws-sdk/client-ses';
 import {beforeAll, describe, expect, it, vi} from 'vitest';
 
-import {sendRawEmail, submitRawEmail} from '../SESService';
+import {sendRawEmail, sendRaw} from '../SESService';
 
 vi.mock('@aws-sdk/client-ses', () => {
   const SESMock = vi.fn();
@@ -26,13 +26,16 @@ describe('SES clients', () => {
   }
 
   it('submits messages in a single attempt, with timeouts', async () => {
-    await submitRawEmail({
+    await sendRaw({
       source: 'from@example.com',
-      destinations: ['to@example.com'],
-      configurationSetName: 'configuration-set',
-      mime: '',
+      destination: 'to@example.com',
+      raw: '',
+      projectId: 'sending-project',
     });
 
+    expect(SES.prototype.sendRawEmail).toHaveBeenCalledWith(
+      expect.objectContaining({Tags: [{Name: 'plunk-project', Value: 'sending-project'}]}),
+    );
     expect(lastSendClientConfig()).toMatchObject({
       maxAttempts: 1,
       requestHandler: {connectionTimeout: 5_000, requestTimeout: 30_000, throwOnRequestTimeout: true},
@@ -42,8 +45,9 @@ describe('SES clients', () => {
   it('keeps the SDK retries for test sends and every other call', async () => {
     await sendRawEmail({
       from: {name: 'Sender', email: 'from@example.com'},
-      to: ['to@example.com'],
-      content: {subject: 'Test', html: '<p>Test</p>'},
+      to: {email: 'to@example.com'},
+      subject: 'Test',
+      html: '<p>Test</p>',
     });
 
     expect(clients).toHaveLength(2);

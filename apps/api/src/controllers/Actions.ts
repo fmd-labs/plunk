@@ -14,7 +14,8 @@ import {ContactService} from '../services/ContactService.js';
 import {EmailVerificationService} from '../services/EmailVerificationService.js';
 import {EventService} from '../services/EventService.js';
 import {TransactionalSendService} from '../services/TransactionalSendService.js';
-import {BadRequest, ValidationError} from '../exceptions/index.js';
+import {anySecretKey, assertApiKeyPermission, requirePermission} from '../middleware/permissions.js';
+import {BadRequest} from '../exceptions/index.js';
 import {CatchAsync} from '../utils/asyncHandler.js';
 
 /**
@@ -64,20 +65,7 @@ export class Actions {
     // Zod validation - errors automatically handled by global error handler
     const {event, email, subscribed, data} = ActionSchemas.track.parse(req.body);
 
-    // Prevent manual tracking of reserved system events
-    if (EventService.isReservedEvent(event)) {
-      throw new ValidationError(
-        [
-          {
-            field: 'event',
-            message: `Event name "${event}" is reserved for system use and cannot be manually tracked`,
-            code: 'reserved_event',
-            received: event,
-          },
-        ],
-        'Cannot track reserved system event',
-      );
-    }
+    EventService.assertNotReserved(event, 'event');
 
     // Create or update contact with persistent data only
     // ContactService.upsert will filter out non-persistent fields
@@ -185,7 +173,7 @@ export class Actions {
    * }
    */
   @Post('send')
-  @Middleware([requireSecretKey, sendRateLimit, resumableIdempotency])
+  @Middleware([requireSecretKey, requirePermission('emails', 'write'), sendRateLimit, resumableIdempotency])
   @CatchAsync
   public async send(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -194,6 +182,8 @@ export class Actions {
     // Zod validation - errors automatically handled by global error handler
     const request = ActionSchemas.send.parse(req.body);
 
+    if (request.subscribed !== undefined) assertApiKeyPermission(res, 'contacts', 'write');
+
     // A key an earlier request used: refused with the emails that request created while it is in
     // flight or once it succeeded. Otherwise it failed or died, and this request finishes its work.
     if (claim?.reused && !claimUnfinished(claim.reused)) {
@@ -201,7 +191,7 @@ export class Actions {
       throw keyReused(claim.key, claim.reused, {emails});
     }
 
-    const send = await TransactionalSendService.prepare(auth.projectId, request);
+    const send = await TransactionalSendService.prepare(auth.projectId, request, undefined, auth);
 
     // Emails are written from here on, so a refusal of a later recipient must keep the key: a retry
     // has to find the emails already queued rather than send them again.
@@ -243,7 +233,7 @@ export class Actions {
    *   `message`, `retryable`).
    */
   @Post('send/batch')
-  @Middleware([requireSecretKey, sendBatchRateLimit])
+  @Middleware([requireSecretKey, requirePermission('emails', 'write'), sendBatchRateLimit])
   @CatchAsync
   public async sendBatch(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -255,9 +245,13 @@ export class Actions {
     // Zod validation - errors automatically handled by global error handler
     const {emails} = SendBatchSchema.parse(req.body);
 
+    if (emails.some(({request}) => request.subscribed !== undefined)) {
+      assertApiKeyPermission(res, 'contacts', 'write');
+    }
     const sends = await TransactionalSendService.prepareBatch(
       auth.projectId,
       emails.map(({request}) => request),
+      auth,
     );
 
     const timestamp = new Date();
@@ -314,7 +308,7 @@ export class Actions {
    * }
    */
   @Post('verify')
-  @Middleware([requireSecretKey])
+  @Middleware([requireSecretKey, anySecretKey])
   @CatchAsync
   public async verify(req: Request, res: Response, _next: NextFunction) {
     // Zod validation - errors automatically handled by global error handler

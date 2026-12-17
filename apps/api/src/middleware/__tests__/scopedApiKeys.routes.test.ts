@@ -16,7 +16,7 @@ import {Topics} from '../../controllers/Topics.js';
 import {Uploads} from '../../controllers/Uploads.js';
 import {HttpException} from '../../exceptions/index.js';
 import {SCOPED_ROUTES} from '../../services/ApiKeyScopes.js';
-import {ApiKeyService} from '../../services/ApiKeyService.js';
+import {ScopedApiKeyService} from '../../services/ScopedApiKeyService.js';
 
 /** The controllers the scope table names, as the API serves them, answering errors with their status. */
 function servedApp() {
@@ -52,7 +52,7 @@ describe('scoped API key routes', () => {
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
-    secret = (await ApiKeyService.create(projectId, {name: 'all', scopes: ['draft', 'sync']})).secret;
+    secret = (await ScopedApiKeyService.create(projectId, {name: 'all', scopes: ['draft', 'sync']})).secret;
   });
 
   const call = (method: Method, url: string) => {

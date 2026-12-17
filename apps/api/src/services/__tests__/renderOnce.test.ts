@@ -29,7 +29,7 @@ describe('emails rendered once', () => {
       const contact = await factories.createContact({projectId, subscribed: true, data});
       const campaign = await factories.createCampaign({projectId, subject, body, status: CampaignStatus.SENDING});
 
-      await CampaignService.processBatch(campaign.id, 1, 0, 500);
+      await CampaignService.processBatch({campaignId: campaign.id, batchNumber: 1, limit: 500});
 
       return {contact, email: await prisma.email.findFirstOrThrow({where: {campaignId: campaign.id}})};
     }

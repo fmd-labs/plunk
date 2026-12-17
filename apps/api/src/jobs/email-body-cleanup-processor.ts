@@ -1,117 +1,83 @@
-import type {EmailBodyCleanupJobData} from '@plunk/types';
-import type {Job} from 'bullmq';
-import {Worker} from 'bullmq';
-import type {RedisOptions} from 'ioredis';
+/**
+ * Blanks the rendered HTML body and drops the attachments (base64 file contents, often
+ * megabytes per row) of emails past the retention window. The row is kept so delivery
+ * history, event counts and analytics stay intact; only the two largest columns are
+ * dropped. Received email also keeps a copy of its body in the data of its
+ * `email.received` event, which is cleared on the same schedule.
+ *
+ * The default is 90 days. Self-hosters can change it or turn cleanup off with 0.
+ */
+
 import signale from 'signale';
 
-import {EMAIL_BODY_RETENTION_DAYS, REDIS_URL} from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
-import {parseRedisUrl} from '../utils/redis.js';
 
-/**
- * Email Body Cleanup Worker
- * Blanks the rendered HTML body of emails past the retention window
- * (`EMAIL_BODY_RETENTION_DAYS`, 90 by default; 0 keeps every body). The row is kept
- * so delivery history, event counts and analytics stay intact; only the body — by far
- * the largest column — is dropped. Runs daily.
- */
+import {inBatches} from './batches.js';
+import {defineJob} from './job.js';
+import {emailBodyCleanupQueue} from './queues.js';
 
+import {EMAIL_BODY_RETENTION_DAYS} from '../app/constants.js';
 const BATCH_SIZE = 1000; // Update in batches to avoid long-held row locks
 
-/**
- * Process email body cleanup job
- */
-export async function processCleanup(
-  job: Job<EmailBodyCleanupJobData>,
+export async function clearExpiredEmailBodies(
   retentionDays = EMAIL_BODY_RETENTION_DAYS,
-): Promise<{cleared: number}> {
-  if (retentionDays === 0) {
-    signale.info('[EMAIL-BODY-CLEANUP] EMAIL_BODY_RETENTION_DAYS is 0, keeping every email body');
-    await job.updateProgress(100);
-    return {cleared: 0};
-  }
-
-  signale.info('[EMAIL-BODY-CLEANUP] Starting cleanup of email bodies past retention...');
-
+): Promise<{cleared: number; clearedInbound: number}> {
+  if (!retentionDays) return {cleared: 0, clearedInbound: 0};
   const cutoffDate = new Date();
   cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
 
-  let totalCleared = 0;
+  // updateMany has no LIMIT, so bound each statement with a subselect. The
+  // `body <> '' OR attachments IS NOT NULL` predicate keeps already-cleared rows
+  // out of every later batch and is served by the partial index
+  // emails_createdAt_purgeable_idx (background-index-builder); keep the two identical
+  // or the index goes unused.
+  const cleared = await inBatches(
+    BATCH_SIZE,
+    () => prisma.$executeRaw`
+      UPDATE "emails"
+      SET "body" = '', "attachments" = NULL
+      WHERE "id" IN (
+        SELECT "id" FROM "emails"
+        WHERE "createdAt" < ${cutoffDate}
+          AND ("body" <> '' OR "attachments" IS NOT NULL)
+          -- Pending mail needs its body and attachments even past the retention limit.
+          AND "status" NOT IN ('PENDING','SENDING','SCHEDULED')
+        ORDER BY "createdAt"
+        LIMIT ${BATCH_SIZE}
+      )
+    `,
+    {onBatch: total => signale.info(`[EMAIL-BODY-CLEANUP] Cleared ${total} emails so far, continuing...`)},
+  );
 
-  try {
-    for (;;) {
-      // updateMany has no LIMIT, so bound each statement with a subselect. The
-      // `body <> ''` predicate keeps already-cleared rows out of every later batch
-      // and is served by the partial index emails_createdAt_unpurged_idx. An email
-      // still waiting to be sent keeps its body, which the worker sends as it finds
-      // it: with a short retention, a large or slow send can outlast the window. An email
-      // that never leaves PENDING or SENDING keeps its body, and each batch reads past it.
-      const cleared = await prisma.$executeRaw`
-        UPDATE "emails"
-        SET "body" = ''
-        WHERE "id" IN (
-          SELECT "id" FROM "emails"
-          WHERE "createdAt" < ${cutoffDate}
-            AND "body" <> ''
-            -- A scheduled email still has to be sent with its body. The scheduling horizon is
-            -- far shorter than the retention window, so this only guards that invariant.
-            AND "status" NOT IN ('PENDING', 'SENDING', 'SCHEDULED')
-          ORDER BY "createdAt"
-          LIMIT ${BATCH_SIZE}
-        )
-      `;
+  // Same shape for the body copy in email.received events. The predicate is served by
+  // the partial index events_createdAt_inbound_body_idx (background-index-builder);
+  // keep the two identical or every run walks all old events.
+  const clearedInbound = await inBatches(
+    BATCH_SIZE,
+    () => prisma.$executeRaw`
+      UPDATE "events"
+      SET "data" = "data" - 'body'
+      WHERE "id" IN (
+        SELECT "id" FROM "events"
+        WHERE "createdAt" < ${cutoffDate}
+          AND "name" = 'email.received' AND ("data" -> 'body') IS NOT NULL
+        ORDER BY "createdAt"
+        LIMIT ${BATCH_SIZE}
+      )
+    `,
+    {
+      onBatch: total =>
+        signale.info(`[EMAIL-BODY-CLEANUP] Cleared ${total} received email events so far, continuing...`),
+    },
+  );
 
-      totalCleared += cleared;
-
-      if (cleared < BATCH_SIZE) {
-        break;
-      }
-
-      signale.info(`[EMAIL-BODY-CLEANUP] Cleared ${totalCleared} bodies so far, continuing...`);
-      // Small delay between batches to reduce database load
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-
-    signale.success(
-      `[EMAIL-BODY-CLEANUP] Cleanup complete. Cleared ${totalCleared} bodies older than ${retentionDays} days (before ${cutoffDate.toISOString()})`,
-    );
-
-    await job.updateProgress(100);
-
-    return {cleared: totalCleared};
-  } catch (error) {
-    signale.error('[EMAIL-BODY-CLEANUP] Error during cleanup:', error);
-    throw error;
-  }
+  return {cleared, clearedInbound};
 }
 
-/**
- * Create the email body cleanup worker
- */
-export function createEmailBodyCleanupWorker(): Worker<EmailBodyCleanupJobData> {
-  const redisConnection: RedisOptions = {
-    maxRetriesPerRequest: null,
-    enableReadyCheck: false,
-    ...parseRedisUrl(REDIS_URL),
-  };
-
-  // Wrapped: BullMQ passes a lock token as the second argument, which is not a retention.
-  const worker = new Worker<EmailBodyCleanupJobData>('email-body-cleanup', job => processCleanup(job), {
-    connection: redisConnection,
-    concurrency: 1, // Only run one cleanup job at a time
-  });
-
-  worker.on('completed', job => {
-    signale.success(`[EMAIL-BODY-CLEANUP] Job ${job.id} completed:`, job.returnvalue);
-  });
-
-  worker.on('failed', (job, err) => {
-    signale.error(`[EMAIL-BODY-CLEANUP] Job ${job?.id} failed:`, err);
-  });
-
-  worker.on('error', err => {
-    signale.error('[EMAIL-BODY-CLEANUP] Worker error:', err);
-  });
-
-  return worker;
-}
+export const emailBodyCleanupJob = defineJob({
+  queue: emailBodyCleanupQueue,
+  process: () => clearExpiredEmailBodies(),
+  settings: {concurrency: 1},
+  // Daily at 4 AM, offset from the API request cleanup so the two don't overlap
+  schedule: '0 4 * * *',
+});

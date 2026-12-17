@@ -1,3 +1,4 @@
+import {requirePermission} from '../middleware/permissions.js';
 import {Controller, Get, Middleware, Patch, Post} from '@overnightjs/core';
 import {EmailReportSchemas, EmailSchemas, UtilitySchemas} from '@plunk/shared';
 import type {NextFunction, Request, Response} from 'express';
@@ -20,7 +21,7 @@ export class Emails {
    * One email of the project: its status, and when it is scheduled for or was sent
    */
   @Get(':id')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('emails', 'read'), requireEmailVerified])
   @CatchAsync
   public async get(req: Request, res: Response, _next: NextFunction) {
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -38,7 +39,7 @@ export class Emails {
    * Body: { delivery: { at: ISO 8601 date with timezone } }
    */
   @Patch(':id')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('emails', 'write'), requireEmailVerified])
   @CatchAsync
   public async reschedule(req: Request, res: Response, _next: NextFunction) {
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -56,7 +57,7 @@ export class Emails {
    * once it is sending, sent or cancelled.
    */
   @Post(':id/cancel')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('emails', 'write'), requireEmailVerified])
   @CatchAsync
   public async cancel(req: Request, res: Response, _next: NextFunction) {
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -79,7 +80,7 @@ export class V1Emails {
    * attachments), which a status check has no use for.
    */
   @Get(':id')
-  @Middleware([requireSecretKey])
+  @Middleware([requireSecretKey, requirePermission('emails', 'read')])
   @CatchAsync
   public async get(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -125,7 +126,7 @@ export class V1Emails {
    * `contact.unsubscribed` against it and counts it against its campaign. Safe to retry.
    */
   @Post(':id/unsubscribed')
-  @Middleware([requireSecretKey])
+  @Middleware([requireSecretKey, requirePermission('contacts', 'write')])
   @CatchAsync
   public async unsubscribed(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;

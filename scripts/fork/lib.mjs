@@ -1,6 +1,6 @@
 // Shared helpers for the fork maintenance scripts in scripts/fork/.
 //
-// These scripts have no dependencies on purpose: they run in CI before `yarn install`
+// These scripts have no dependencies on purpose: they run in CI before `pnpm install`
 // and must keep working when upstream changes the toolchain.
 
 import {execFileSync} from 'node:child_process';

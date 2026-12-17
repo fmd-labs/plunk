@@ -22,7 +22,9 @@ import {Copy, Download, KeyRound, ShieldCheck, Smartphone, Trash2} from 'lucide-
 import QRCode from 'qrcode';
 import {toast} from 'sonner';
 import useSWR from 'swr';
-import {formatRelativeTime} from '../lib/dateUtils';
+import type {MfaStatus} from '@plunk/types';
+import {logout} from '../lib/session';
+import {formatRelativeTime} from '../lib/format';
 import {network} from '../lib/network';
 import {addPasskey, isPasskeyCancel, type Passkey, type TwoFactorStatus, usePasskeysSupported} from '../lib/twoFactor';
 
@@ -176,7 +178,8 @@ function deviceName(): string {
  * The account's two-factor authentication (fork D39): an authenticator app, passkeys and recovery codes. Changes
  * need a sign-in from the last 15 minutes.
  */
-export function TwoFactorSettings() {
+export function TwoFactorSettings({passwordAccount}: {passwordAccount: boolean}) {
+  const {data: upstream} = useSWR<MfaStatus>(passwordAccount ? '/users/@me/mfa' : null);
   const {data: status, error: statusError, mutate} = useSWR<TwoFactorStatus>('/two-factor', {revalidateOnFocus: true});
   const canUsePasskeys = usePasskeysSupported();
   const [totpSetup, setTotpSetup] = useState<{secret: string; qr: string} | null>(null);
@@ -187,6 +190,7 @@ export function TwoFactorSettings() {
   );
   const [busy, setBusy] = useState(false);
 
+  if (passwordAccount && (!upstream || upstream.totpEnabled)) return null;
   if (!status) {
     return statusError ? (
       <Card>
@@ -233,58 +237,61 @@ export function TwoFactorSettings() {
       setTotpSetup({secret, qr: await QRCode.toDataURL(uri, {margin: 1, width: 384})});
     }, 'Couldn’t start the setup. Try again.');
 
-  const signInAgain = async () => {
-    await network.fetch('GET', '/auth/logout').catch(() => undefined);
-    window.location.href = '/auth/login';
-  };
-
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <ShieldCheck className="h-5 w-5" />
-          Two-factor authentication
+          {upstream?.available && !anyFactor ? 'Passkeys' : 'Two-factor authentication'}
         </CardTitle>
         <CardDescription>
-          A second step after your password or sign-in provider: a code from an authenticator app, or a passkey. A
-          passkey can also sign you in on its own.
+          {upstream?.available && !anyFactor
+            ? 'Use a passkey instead of the authenticator setup above. Add it first to use both a passkey and an authenticator app.'
+            : 'After your password or provider, use an authenticator code or a passkey. You can also sign in with a passkey alone.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
         {locked && (
           <div className="flex flex-col gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
             <span>To change two-factor authentication, sign in again. It keeps a leaked session from changing it.</span>
-            <Button type="button" size="sm" variant="outline" onClick={() => void signInAgain()}>
+            <Button type="button" size="sm" variant="outline" onClick={() => void logout()}>
               Sign in again
             </Button>
           </div>
         )}
 
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <Smartphone className="mt-0.5 h-5 w-5 text-neutral-500" />
-            <div>
-              <div className="flex items-center gap-2 font-medium text-neutral-900">
-                Authenticator app
-                {status.totpEnabledAt && <Badge variant="secondary">On</Badge>}
+        {(!upstream?.available || anyFactor) && (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <Smartphone className="mt-0.5 h-5 w-5 text-neutral-500" />
+              <div>
+                <div className="flex items-center gap-2 font-medium text-neutral-900">
+                  Authenticator app
+                  {status.totpEnabledAt && <Badge variant="secondary">On</Badge>}
+                </div>
+                <p className="text-sm text-neutral-500">
+                  {status.totpEnabledAt
+                    ? `Turned on ${formatRelativeTime(status.totpEnabledAt)}.`
+                    : 'Six-digit codes from an app on your phone.'}
+                </p>
               </div>
-              <p className="text-sm text-neutral-500">
-                {status.totpEnabledAt
-                  ? `Turned on ${formatRelativeTime(status.totpEnabledAt)}.`
-                  : 'Six-digit codes from an app on your phone.'}
-              </p>
             </div>
+            {status.totpEnabledAt ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={locked || busy}
+                onClick={() => setConfirm({type: 'totp'})}
+              >
+                Turn off
+              </Button>
+            ) : (
+              <Button type="button" variant="outline" disabled={locked || busy} onClick={() => void startTotp()}>
+                Set up
+              </Button>
+            )}
           </div>
-          {status.totpEnabledAt ? (
-            <Button type="button" variant="outline" disabled={locked || busy} onClick={() => setConfirm({type: 'totp'})}>
-              Turn off
-            </Button>
-          ) : (
-            <Button type="button" variant="outline" disabled={locked || busy} onClick={() => void startTotp()}>
-              Set up
-            </Button>
-          )}
-        </div>
+        )}
 
         <div className="space-y-3">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -346,7 +353,12 @@ export function TwoFactorSettings() {
                 {status.recoveryCodesLeft} of 10 left. Each signs you in once without your app or passkey.
               </p>
             </div>
-            <Button type="button" variant="outline" disabled={locked || busy} onClick={() => setConfirm({type: 'codes'})}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={locked || busy}
+              onClick={() => setConfirm({type: 'codes'})}
+            >
               Generate new codes
             </Button>
           </div>

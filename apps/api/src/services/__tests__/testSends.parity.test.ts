@@ -1,5 +1,5 @@
 import {CampaignStatus, TemplateType} from '@plunk/db';
-import type {SendEmailJobData} from '@plunk/types';
+import type {SendEmailJobData} from '../../jobs/jobData.js';
 import type {Job} from 'bullmq';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 
@@ -11,20 +11,26 @@ import {TopicService} from '../TopicService';
 
 const ses = vi.hoisted(() => ({
   sendRawEmail: vi.fn(),
-  submitRawEmail: vi.fn(),
-  buildRawEmail: vi.fn(),
+  sendRaw: vi.fn(),
+  buildRawMessage: vi.fn(),
   getSendingQuota: vi.fn(),
 }));
 
 // Messages are built for real; the worker's message is read where it is built, the test's where it is sent.
 vi.mock('../SESService.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../SESService.js')>();
-  ses.buildRawEmail.mockImplementation(actual.buildRawEmail);
+
   return {...actual, ...ses};
 });
 
+vi.mock('../../utils/mime.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../utils/mime.js')>();
+  ses.buildRawMessage.mockImplementation(actual.buildRawMessage);
+  return {...actual, buildRawMessage: ses.buildRawMessage};
+});
+
 vi.mock('../MeterService.js', () => ({
-  MeterService: {recordEmailSent: vi.fn().mockResolvedValue(undefined)},
+  MeterService: {recordDelivered: vi.fn().mockResolvedValue(undefined)},
 }));
 
 function job(emailId: string) {
@@ -43,7 +49,8 @@ function job(emailId: string) {
 }
 
 interface Message {
-  content: {subject: string; html: string};
+  subject: string;
+  html: string;
   headers: Record<string, string>;
 }
 
@@ -58,8 +65,8 @@ describe('test sends match real sends', () => {
 
   beforeEach(async () => {
     ses.sendRawEmail.mockReset().mockResolvedValue({messageId: 'test'});
-    ses.submitRawEmail.mockReset().mockResolvedValue({messageId: 'ses-real'});
-    ses.buildRawEmail.mockClear();
+    ses.sendRaw.mockReset().mockResolvedValue({messageId: 'ses-real'});
+    ses.buildRawMessage.mockClear();
     ses.getSendingQuota.mockReset().mockResolvedValue({max24HourSend: 100000, maxSendRate: 100, sentLast24Hours: 0});
     const {user, project} = await factories.createUserWithProject();
     projectId = project.id;
@@ -107,18 +114,18 @@ describe('test sends match real sends', () => {
     const test = ses.sendRawEmail.mock.calls[0]![0] as Message;
 
     await prisma.campaign.update({where: {id: campaign.id}, data: {status: CampaignStatus.SENDING}});
-    await CampaignService.processBatch(campaign.id, 1, 0, 100);
+    await CampaignService.processBatch({campaignId: campaign.id, batchNumber: 1, limit: 100});
     const email = await prisma.email.findFirstOrThrow({where: {campaignId: campaign.id, contactId: contact.id}});
     await processEmailJob(job(email.id));
-    const real = ses.buildRawEmail.mock.calls.at(-1)![0] as Message;
+    const real = ses.buildRawMessage.mock.calls.at(-1)![0] as Message;
 
-    const testId = /[?&]e=([0-9a-f-]{36})/.exec(test.content.html + JSON.stringify(test.headers))?.[1];
+    const testId = /[?&]e=([0-9a-f-]{36})/.exec(test.html + JSON.stringify(test.headers))?.[1];
     const normalize = (text: string, id?: string) => (id ? text.replaceAll(id, 'EMAIL') : text);
     const {['X-Plunk-Test']: marker, ...testHeaders} = test.headers;
 
     expect(marker).toBe('true');
-    expect(test.content.subject).toBe(`[TEST] ${real.content.subject}`);
-    expect(normalize(test.content.html, testId)).toBe(normalize(real.content.html, email.id));
+    expect(test.subject).toBe(`[TEST] ${real.subject}`);
+    expect(normalize(test.html, testId)).toBe(normalize(real.html, email.id));
     expect(normalize(JSON.stringify(testHeaders), testId)).toBe(normalize(JSON.stringify(real.headers), email.id));
   }
 

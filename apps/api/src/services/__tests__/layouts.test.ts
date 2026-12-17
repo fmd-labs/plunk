@@ -124,7 +124,7 @@ describe('layouts', () => {
         data: {layoutId: news.id, body: '<p>Hi {{ email }}</p>'},
       });
 
-      await CampaignService.processBatch(campaign.id, 1, 0, 500);
+      await CampaignService.processBatch({campaignId: campaign.id, batchNumber: 1, limit: 500});
 
       const email = await prisma.email.findFirstOrThrow({where: {campaignId: campaign.id}});
       expect(email.body).toContain('<div class="news"><p>Hi ada@example.com</p></div><p>ada@example.com</p>');

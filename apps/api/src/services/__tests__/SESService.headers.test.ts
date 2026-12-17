@@ -1,7 +1,7 @@
 import {simpleParser} from 'mailparser';
 import {describe, expect, it} from 'vitest';
 
-import {buildRawEmail} from '../SESService';
+import {buildRawMessage} from '../../utils/mime.js';
 
 const PIXEL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -16,13 +16,11 @@ function addresses(field: Awaited<ReturnType<typeof simpleParser>>['to']) {
 
 describe('SES raw email headers', () => {
   it('encodes a subject and display names that are not ASCII, so clients read them back', async () => {
-    const {mime, source} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name: 'Café Crème', email: 'hello@acme.test'},
-      to: [
-        {name: 'Jürgen Müller', email: 'jurgen@example.com'},
-        {name: 'Lovelace, Ada', email: 'ada@example.com'},
-      ],
-      content: {subject: 'Grüße aus München 🎉 — Ihre Bestellung', html: '<p>Hallo</p>'},
+      to: {name: 'Jürgen Müller', email: 'jurgen@example.com'},
+      subject: 'Grüße aus München 🎉 — Ihre Bestellung',
+      html: '<p>Hallo</p>',
       headers: {'X-Campaign-Label': 'Frühling'},
     });
 
@@ -32,68 +30,35 @@ describe('SES raw email headers', () => {
     const parsed = await simpleParser(mime);
     expect(parsed.subject).toBe('Grüße aus München 🎉 — Ihre Bestellung');
     expect(addresses(parsed.from)).toEqual([{address: 'hello@acme.test', name: 'Café Crème'}]);
-    expect(addresses(parsed.to)).toEqual([
-      {address: 'jurgen@example.com', name: 'Jürgen Müller'},
-      {address: 'ada@example.com', name: 'Lovelace, Ada'},
-    ]);
+    expect(addresses(parsed.to)).toEqual([{address: 'jurgen@example.com', name: 'Jürgen Müller'}]);
     // mailparser decodes only the headers it knows; the value is the encoded word for `Frühling`.
     expect(parsed.headers.get('x-campaign-label')).toBe('=?UTF-8?Q?Fr=C3=BChling?=');
-    // SES's envelope sender takes the address alone.
-    expect(source).toBe('hello@acme.test');
   });
 
-  it('keeps line breaks in names, the subject and header values from adding headers', async () => {
-    const {mime} = buildRawEmail({
-      from: {name: 'Acme\r\nBcc: victim@example.com', email: 'hello@acme.test'},
-      to: [{name: 'Ada\nX-Injected: to', email: 'ada@example.com'}],
-      content: {subject: 'Hello\r\nX-Injected: subject', html: '<p>Hi <img src="cid:logo"></p>'},
-      headers: {
-        'X-Entity-Ref-ID': 'ref\r\nX-Injected: header',
-        'List-Unsubscribe': '<https://acme.test/u>\r\nX-Injected: structured',
-        'X-Name\r\nX-Injected': 'name',
-      },
-      attachments: [
-        {
-          filename: 'logo.png',
-          content: PIXEL_PNG,
-          contentType: 'image/png',
-          contentId: 'logo\r\nX-Injected: cid',
-          disposition: 'inline',
-        },
-      ],
-    });
-
-    const parsed = await simpleParser(mime);
-    expect(parsed.headers.has('bcc')).toBe(false);
-    expect(parsed.headers.has('x-injected')).toBe(false);
-    expect(parsed.attachments.some(attachment => attachment.headers.has('x-injected'))).toBe(false);
-    expect(parsed.subject).toBe('Hello X-Injected: subject');
-    expect(addresses(parsed.to)).toEqual([{address: 'ada@example.com', name: 'Ada X-Injected: to'}]);
-  });
-
-  it('keeps line breaks in addresses from adding headers', async () => {
+  it('rejects line breaks in addresses, structured headers or attachment content types', () => {
     const message = {
-      from: {name: 'Acme', email: 'hello@acme.test\nX-Injected: from'},
-      reply: 'support@acme.test\n\n<p>body</p>\nX-Injected: reply',
-      content: {subject: 'Hello', html: '<p>Hi</p>'},
+      from: {name: 'Acme', email: 'hello@acme.test'},
+      to: {email: 'ada@example.com'},
+      subject: 'Hello',
+      html: '<p>Hi</p>',
     };
-    for (const {mime} of [
-      buildRawEmail({...message, to: ['ada@example.com\r\nX-Injected: to']}),
-      buildRawEmail({...message, to: [{name: 'Bob', email: 'bob@example.com\nX-Injected: named'}]}),
+    for (const unsafe of [
+      {from: {email: 'hello@acme.test\r\nBcc: other@example.com'}},
+      {to: {email: 'ada@example.com\nX-Injected: to'}},
+      {reply: 'a@example.com\nX-Injected: reply'},
+      {headers: {'List-Unsubscribe': '<https://acme.test/u>\r\nBcc: a@example.com'}},
+      {attachments: [{filename: 'a', content: 'QQ==', contentType: 'text/plain\r\nX-Injected: 1'}]},
     ]) {
-      const parsed = await simpleParser(mime);
-      expect(parsed.headers.has('x-injected')).toBe(false);
-      // A blank line in the reply-to would have ended the header section there.
-      expect(headerSection(mime)).toContain('\nMIME-Version: 1.0\n');
-      expect(parsed.html).toBe('<p>Hi</p>');
+      expect(() => buildRawMessage({...message, ...unsafe})).toThrow('line breaks');
     }
   });
 
   it('names attachments that are not ASCII, so clients show their names', async () => {
-    const {mime} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name: 'Acme', email: 'billing@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Files', html: '<p>Files <img src="cid:logo"></p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Files',
+      html: '<p>Files <img src="cid:logo"></p>',
       attachments: [
         {filename: 'Rechnung März.pdf', content: 'SGVsbG8=', contentType: 'application/pdf'},
         {
@@ -116,10 +81,11 @@ describe('SES raw email headers', () => {
   it('keeps every line within 78 characters for long names that are not ASCII', async () => {
     const name = '株式会社サンプル東京本社'.repeat(16);
     const filename = `${'請求書'.repeat(83)}.pdf`;
-    const {mime} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name, email: 'billing@acme.test'},
-      to: [{name, email: 'ada@example.com'}],
-      content: {subject: `${'請求書'.repeat(40)} 🎉`, html: '<p>Anbei</p>'},
+      to: {name, email: 'ada@example.com'},
+      subject: `${'請求書'.repeat(40)} 🎉`,
+      html: '<p>Anbei</p>',
       attachments: [{filename, content: 'SGVsbG8=', contentType: 'application/pdf'}],
     });
 
@@ -138,15 +104,13 @@ describe('SES raw email headers', () => {
   });
 
   it('keeps the lines of an x- header with a long name within 76 characters', async () => {
-    const recipients = Array.from({length: 6}, (_, index) => ({
-      name: `株式会社サンプル ${index}`,
-      email: `recipient-${index}@example.com`,
-    }));
+    const recipient = {email: 'recipient@example.com', name: '株式会社サンプル'};
     const name = 'x-campaign-description-for-the-quarterly-report-of-the-company';
-    const {mime} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name: 'Acme', email: 'hello@acme.test'},
-      to: recipients,
-      content: {subject: 'Hello', html: '<p>Hi</p>'},
+      to: recipient,
+      subject: 'Hello',
+      html: '<p>Hi</p>',
       headers: {[name]: 'Grüße aus München'},
     });
 
@@ -157,17 +121,18 @@ describe('SES raw email headers', () => {
       expect(line.length).toBeLessThanOrEqual(76);
     }
     const parsed = await simpleParser(mime);
-    expect(addresses(parsed.to)).toEqual(recipients.map(({name, email}) => ({address: email, name})));
+    expect(addresses(parsed.to)).toEqual([{address: recipient.email, name: recipient.name}]);
     expect(parsed.headers.get(name)).toMatch(/^=\?UTF-8\?Q\?/);
   });
 
   it('names attachments whose names mix scripts or hold a lone surrogate', async () => {
     const mixed = `${'Rechnung-März-'.repeat(8)}.pdf`;
     const cut = `Bericht ${String.fromCharCode(0xd83d)}.pdf`;
-    const {mime} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name: 'Acme', email: 'billing@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Files', html: '<p>Files</p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Files',
+      html: '<p>Files</p>',
       attachments: [
         {filename: mixed, content: 'SGVsbG8=', contentType: 'application/pdf'},
         {filename: cut, content: 'SGVsbG8=', contentType: 'application/pdf'},
@@ -181,24 +146,26 @@ describe('SES raw email headers', () => {
     expect(parsed.attachments.map(attachment => attachment.filename)).toEqual([mixed, 'Bericht �.pdf']);
   });
 
-  it('leaves out a header whose name is not a field name', async () => {
-    const {mime} = buildRawEmail({
-      from: {name: 'Acme', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Hello', html: '<p>Hi</p>'},
-      headers: {'X-Two Words': 'a', 'X-Colon:': 'b', 'X-Ümlaut': 'c', 'X-Fine': 'd'},
-    });
-
-    const header = mime.slice(0, mime.indexOf('\n\n'));
-    expect(header).toContain('\nX-Fine: d');
-    expect(header).not.toMatch(/X-Two|X-Colon|X-Ümlaut/);
+  it('refuses invalid header names', () => {
+    for (const name of ['X-Two Words', 'X-Colon:', 'X-Ümlaut']) {
+      expect(() =>
+        buildRawMessage({
+          from: {email: 'hello@acme.test'},
+          to: {email: 'ada@example.com'},
+          subject: 'Hi',
+          html: 'Test',
+          headers: {[name]: 'invalid'},
+        }),
+      ).toThrow('invalid characters');
+    }
   });
 
   it('writes headers other than X- headers as they are, so their structure stays readable', async () => {
-    const {mime} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name: 'Acme', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Hello', html: '<p>Hi</p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Hello',
+      html: '<p>Hi</p>',
       headers: {'Cc': 'Jürgen Müller <jurgen@example.com>', 'X-Label': 'Frühling'},
     });
 
@@ -209,33 +176,22 @@ describe('SES raw email headers', () => {
   });
 
   it('quotes an ASCII display name with special characters', () => {
-    const {mime} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name: 'Acme Inc.', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Hello', html: '<p>Hi</p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Hello',
+      html: '<p>Hi</p>',
     });
 
     expect(mime.split('\n')[0]).toBe('From: "Acme Inc." <hello@acme.test>');
   });
 
-  it('keeps a line break in an attachment content type from adding headers', async () => {
-    const {mime} = buildRawEmail({
-      from: {name: 'Acme', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Files', html: '<p>Files</p>'},
-      attachments: [{filename: 'a.txt', content: 'SGVsbG8=', contentType: 'text/plain\r\nX-Injected: 1'}],
-    });
-
-    const parsed = await simpleParser(mime);
-    expect(parsed.attachments).toHaveLength(1);
-    expect(parsed.attachments[0]?.headers.has('x-injected')).toBe(false);
-  });
-
   it('keeps a Content-ID taken from a file name within its angle brackets', () => {
-    const {mime} = buildRawEmail({
+    const mime = buildRawMessage({
       from: {name: 'Acme', email: 'hello@acme.test'},
-      to: ['ada@example.com'],
-      content: {subject: 'Logo', html: '<p><img src="cid:logo1.png"></p>'},
+      to: {email: 'ada@example.com'},
+      subject: 'Logo',
+      html: '<p><img src="cid:logo1.png"></p>',
       attachments: [{filename: 'logo<1>.png', content: PIXEL_PNG, contentType: 'image/png', disposition: 'inline'}],
     });
 

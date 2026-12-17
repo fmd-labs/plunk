@@ -3,6 +3,7 @@ import * as React from 'react';
 import {EmailLayout} from '../common/EmailLayout';
 import {Footer} from '../common/Footer';
 import {Header} from '../common/Header';
+import {Note} from '../common/Note';
 
 interface SecurityNoticeEmailProps {
   /** What changed, as a heading: "A passkey was added". */
@@ -33,11 +34,7 @@ export function SecurityNoticeEmail({
 
         <Text className="mb-8 mt-0 text-base leading-relaxed text-gray-600">{message}</Text>
 
-        <Section className="mb-8 rounded-lg bg-amber-50 px-6 py-4" style={{border: '1px solid #fbbf24'}}>
-          <Text className="mb-0 mt-0 text-sm leading-relaxed text-amber-900">
-            If this wasn’t you, sign in, review your two-factor settings and change your password right away.
-          </Text>
-        </Section>
+        <Note>If this wasn’t you, sign in, review your two-factor settings and change your password right away.</Note>
 
         <Section className="mb-8">
           <Link

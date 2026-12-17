@@ -1,6 +1,5 @@
 import {useRef, useState} from 'react';
-import type {ControllerRenderProps} from 'react-hook-form';
-import {Button, cn, FormControl, FormDescription, Input} from '@plunk/ui';
+import {Button, cn, Input} from '@plunk/ui';
 import {ImageUp, Trash2} from 'lucide-react';
 import {toast} from 'sonner';
 import {useConfig} from '../lib/hooks/useConfig';
@@ -53,14 +52,15 @@ const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 interface ProjectAvatarFieldProps {
   /** The project's name, for the initial the preview falls back to. */
   name: string;
-  field: ControllerRenderProps<{avatarUrl?: string | null}, 'avatarUrl'>;
+  value: string;
+  onChange: (value: string) => void;
 }
 
 /**
- * The avatar's field in the project settings (fork D38), inside its `FormItem`: an upload, where storage is set up,
+ * The avatar's field in the project settings (fork D38), with an upload, where storage is set up,
  * or any image URL. Either takes effect with the form's save.
  */
-export function ProjectAvatarField({name, field}: ProjectAvatarFieldProps) {
+export function ProjectAvatarField({name, value, onChange}: ProjectAvatarFieldProps) {
   const {data: config} = useConfig();
   const canUpload = Boolean(config?.features.storage.s3Enabled);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -80,7 +80,7 @@ export function ProjectAvatarField({name, field}: ProjectAvatarFieldProps) {
       const formData = new FormData();
       formData.append('image', file);
       const {url} = await network.upload<{url: string}>('POST', '/uploads/image', formData);
-      field.onChange(url);
+      onChange(url);
       toast.success('Uploaded. Save the settings to use it.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Couldn’t upload the image. Try again.');
@@ -91,20 +91,17 @@ export function ProjectAvatarField({name, field}: ProjectAvatarFieldProps) {
 
   return (
     <div className="flex items-start gap-4">
-      <ProjectAvatar project={{name: name || 'P', avatarUrl: field.value}} className="h-14 w-14 rounded-xl text-lg" />
+      <ProjectAvatar project={{name: name || 'P', avatarUrl: value}} className="h-14 w-14 rounded-xl text-lg" />
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap gap-2">
-          <FormControl>
-            <Input
-              ref={field.ref}
-              name={field.name}
-              onBlur={field.onBlur}
-              className="min-w-0 basis-full sm:basis-0 sm:flex-1"
-              placeholder="https://example.com/logo.png"
-              value={field.value ?? ''}
-              onChange={e => field.onChange(e.target.value)}
-            />
-          </FormControl>
+          <Input
+            id="project-avatar"
+            className="min-w-0 basis-full sm:basis-0 sm:flex-1"
+            placeholder="https://example.com/logo.png"
+            value={value ?? ''}
+            onChange={e => onChange(e.target.value)}
+          />
+
           {canUpload && (
             <>
               <input
@@ -124,15 +121,15 @@ export function ProjectAvatarField({name, field}: ProjectAvatarFieldProps) {
               </Button>
             </>
           )}
-          {field.value && (
-            <Button type="button" variant="ghost" aria-label="Remove avatar" onClick={() => field.onChange('')}>
+          {value && (
+            <Button type="button" variant="ghost" aria-label="Remove avatar" onClick={() => onChange('')}>
               <Trash2 className="h-4 w-4" />
             </Button>
           )}
         </div>
-        <FormDescription className="text-sm">
+        <p className="text-sm text-neutral-500">
           Shown with the project’s name across the dashboard. A square PNG, JPEG, GIF or WebP works best.
-        </FormDescription>
+        </p>
       </div>
     </div>
   );

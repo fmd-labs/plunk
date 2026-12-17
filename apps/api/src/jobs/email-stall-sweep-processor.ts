@@ -13,15 +13,17 @@
  */
 
 import {type Email, EmailStatus, type Prisma} from '@plunk/db';
-import type {EmailStallSweepJobData, SendEmailJobData} from '@plunk/types';
-import {type Job, Worker} from 'bullmq';
+import type {SendEmailJobData} from './jobData.js';
+import {defineJob} from './job.js';
+import {emailQueue, emailStallSweepQueue} from './queues.js';
+import type {Job} from 'bullmq';
 import signale from 'signale';
 
 import {EMAIL_STALL_SWEEP_ENABLED, EMAIL_STALL_SWEEP_MAX_AGE_HOURS} from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
 import {redis} from '../database/redis.js';
 import {Keys} from '../services/keys.js';
-import {emailQueue, emailStallSweepQueue, QueueService, storedPriority} from '../services/QueueService.js';
+import {QueueService, storedPriority} from '../services/QueueService.js';
 import {
   type FailedEmail,
   markTerminalFailure,
@@ -179,7 +181,7 @@ async function settleStalledEmail(email: StalledEmail, state: string, maxAgeMs: 
 
   if (email.status === EmailStatus.PENDING) {
     // A disabled project sends nothing: its email is failed as disabling the project fails the
-    // emails it takes out of the queue (`cancelAllProjectJobs`), without a report.
+    // emails it takes out of the queue (`ProjectStatusService.pause`), without a report.
     if (email.project.disabled) {
       return (await recordTerminalFailure(email, EmailStatus.PENDING, 'Project is disabled')) ? 'closed' : undefined;
     }
@@ -335,27 +337,9 @@ export async function processSweep(enabled = EMAIL_STALL_SWEEP_ENABLED): Promise
   return result;
 }
 
-export function createEmailStallSweepWorker(): Worker<EmailStallSweepJobData> {
-  if (!EMAIL_STALL_SWEEP_ENABLED) {
-    signale.warn(
-      '[EMAIL-STALL-SWEEP] Disabled by EMAIL_STALL_SWEEP_ENABLED=false: emails left without a job are not sent or settled',
-    );
-  }
-
-  // Wrapped: BullMQ passes the job and a lock token, which are not the switch.
-  const worker = new Worker<EmailStallSweepJobData>(emailStallSweepQueue.name, () => processSweep(), {
-    connection: emailStallSweepQueue.opts.connection,
-    // One sweep at a time: two runs would look at the same emails.
-    concurrency: 1,
-  });
-
-  worker.on('failed', (job, error) => {
-    signale.error(`[EMAIL-STALL-SWEEP] Job ${job?.id} failed:`, error);
-  });
-
-  worker.on('error', error => {
-    signale.error('[EMAIL-STALL-SWEEP] Worker error:', error);
-  });
-
-  return worker;
-}
+export const emailStallSweepJob = defineJob({
+  queue: emailStallSweepQueue,
+  process: () => processSweep(),
+  settings: {concurrency: 1},
+  schedule: '*/5 * * * *',
+});

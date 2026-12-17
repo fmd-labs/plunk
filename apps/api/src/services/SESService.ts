@@ -11,14 +11,7 @@ import {
   SES_CONFIGURATION_SET_NO_TRACKING,
   TRACKING_TOGGLE_ENABLED,
 } from '../app/constants.js';
-import {
-  encodeHeaderValue,
-  encodeQuotedPrintable,
-  formatFilenameParameter,
-  formatMailbox,
-  htmlToPlainText,
-  sanitizeHeaderValue,
-} from '../utils/mime.js';
+import {buildRawMessage, type RawMessageParams} from '../utils/mime.js';
 
 const clientConfig = {
   apiVersion: '2010-12-01',
@@ -86,251 +79,39 @@ export const getAwsAccountId = (): Promise<string> => {
   return awsAccountId;
 };
 
-interface SendRawEmailParams {
-  from: {
-    name: string;
-    email: string;
-  };
-  to: string[] | {name?: string; email: string}[];
-  content: {
-    subject: string;
-    html: string;
-    /**
-     * Plain-text alternative. Derived from `html` when omitted, which is the normal
-     * path — this exists so a caller that already has a hand-written text version can
-     * supply it instead of taking the conversion.
-     */
-    text?: string;
-  };
-  reply?: string;
-  headers?: Record<string, string> | null;
-  attachments?:
-    | {
-        filename: string;
-        content: string; // Base64 encoded
-        contentType: string;
-        contentId?: string;
-        disposition?: 'attachment' | 'inline';
-      }[]
-    | null;
-  tracking?: boolean;
-}
+/** Message tag that carries the sending project; read back by the SES event webhook. */
+export const SES_PROJECT_TAG = 'plunk-project';
 
-/**
- * An email ready for SES: the complete MIME message and the values SES takes alongside it.
- */
-export interface RawEmail {
-  /** The sender's bare address: the envelope sender, to which SES also sends feedback. */
+export interface SendRawParams {
+  /** A message from `buildRawMessage` */
+  raw: string;
+  /** The sending identity and where bounces go: the address alone, the name is in the From header */
   source: string;
-  /** The envelope recipients: the bare address of each `To` entry. */
-  destinations: string[];
-  /** The configuration set picked by the email's tracking setting. */
-  configurationSetName: string;
-  /** The complete MIME message: headers, blank line, body. */
-  mime: string;
+  destination: string;
+  tracking?: boolean;
+  /**
+   * Tags the message with its project. SES echoes message tags back in `mail.tags` on every
+   * event notification, so a bounce or complaint can still be charged to the project after
+   * the email row is gone -- deleting contacts or resetting a project cascades their emails.
+   * Only metered sends pass this: a bounce carrying the tag is counted against the project.
+   */
+  projectId?: string;
 }
 
-/**
- * Break base64 content into fixed-width lines to comply with RFC 5322's line limit.
- *
- * Base64 is a fixed alphabet with no significant whitespace, so it can be split at any
- * offset. Text and HTML parts do not go through here — they are quoted-printable
- * encoded, which breaks lines with soft breaks the recipient's client removes.
- */
-function breakLongLines(input: string, maxLineLength: number): string {
-  const result = [];
-  for (let i = 0; i < input.length; i += maxLineLength) {
-    result.push(input.substring(i, i + maxLineLength));
-  }
-  return result.join('\n');
-}
-
-/**
- * An `X-` header value, encoded like the subject. An encoded word takes up to 52 characters (RFC 2047
- * allows 76 on its line), so after a name that leaves no room for one, the value starts on a
- * continuation line; a value that needs no encoding stays on the name's line.
- */
-function encodeCustomHeaderValue(name: string, value: string): string {
-  const prefix = `${name}: `.length;
-  const encoded = encodeHeaderValue(value, prefix);
-  if (!encoded.includes('=?') || prefix + encoded.split('\n')[0]!.length <= 76) {
-    return encoded;
-  }
-  return `\n ${encodeHeaderValue(value, 1)}`;
-}
-
-/**
- * Build an email's raw MIME message and the SES values that go with it, without sending it.
- * {@link submitRawEmail} sends the result; {@link sendRawEmail} does both.
- */
-export function buildRawEmail({
-  from,
-  to,
-  content,
-  reply,
-  headers,
-  attachments,
-  tracking = true,
-}: SendRawEmailParams): RawEmail {
-  // Generate unique boundaries for multipart messages
-  const altBoundary = `----=_AltPart_${Math.random().toString(36).substring(2)}`;
-  const mixedBoundary = attachments?.some(a => (a.disposition ?? 'attachment') === 'attachment')
-    ? `----=_MixedPart_${Math.random().toString(36).substring(2)}`
-    : null;
-  const relatedBoundary = attachments?.some(a => a.disposition === 'inline')
-    ? `----=_RelatedPart_${Math.random().toString(36).substring(2)}`
-    : null;
-
-  // Format To header with names if provided
-  const toHeader = to
-    .map(recipient =>
-      typeof recipient === 'string'
-        ? sanitizeHeaderValue(recipient)
-        : formatMailbox(recipient.name, sanitizeHeaderValue(recipient.email)),
-    )
-    .join(',\n ');
-
-  // Extract just email addresses for Destinations (SES requirement)
-  const destinations = to.map(recipient => (typeof recipient === 'string' ? recipient : recipient.email));
-
-  // Determine root content type
-  let rootContentType = `multipart/alternative; boundary="${altBoundary}"`;
-  if (mixedBoundary) {
-    rootContentType = `multipart/mixed; boundary="${mixedBoundary}"`;
-  } else if (relatedBoundary) {
-    rootContentType = `multipart/related; boundary="${relatedBoundary}"`;
-  }
-
-  // Serialize the caller-provided headers (built by buildEmailHeaders), filtering
-  // out empties so we never emit a blank line inside the header section.
-  // Per RFC 5322 §2.1, a blank line terminates the header section, so any blank
-  // line here would push subsequent headers (notably List-Unsubscribe) into the body.
-  //
-  // Only `X-` headers are unstructured text by convention, and are encoded like the subject. Any
-  // other header has a structure (addresses, URLs, message IDs) that encoded words would break, so
-  // it is only kept on one line.
-  //
-  // A name that is not an RFC 5322 field name (printable ASCII but the colon) cannot be written as
-  // a header, and is left out: the API refuses such names, and older emails may still hold them.
-  const extraHeaderLines = headers
-    ? Object.entries(headers)
-        .filter(([name]) => /^[\x21-\x39\x3b-\x7e]+$/.test(name))
-        .map(
-          ([name, value]) =>
-            `${name}: ${/^x-/i.test(name) ? encodeCustomHeaderValue(name, value) : sanitizeHeaderValue(value)}`,
-        )
-    : [];
-  const extraHeaders = extraHeaderLines.length > 0 ? `\n${extraHeaderLines.join('\n')}` : '';
-
-  // Build raw MIME message
-  // Fork (D08): addresses lose their control characters too: a campaign's sender and reply-to are
-  // stored without an address check, and upstream's `formatMailbox` cleans only the name.
-  let rawMessage = `From: ${formatMailbox(from.name, sanitizeHeaderValue(from.email))}
-To: ${toHeader}
-Reply-To: ${sanitizeHeaderValue(reply || from.email)}
-Subject: ${encodeHeaderValue(content.subject, 'Subject: '.length)}
-MIME-Version: 1.0
-Content-Type: ${rootContentType}${extraHeaders}
-
-`;
-
-  // building the body
-  if (mixedBoundary) {
-    rawMessage += `--${mixedBoundary}\n`;
-    if (relatedBoundary) {
-      rawMessage += `Content-Type: multipart/related; boundary="${relatedBoundary}"\n\n`;
-      rawMessage += `--${relatedBoundary}\n`;
-    }
-  } else if (relatedBoundary) {
-    rawMessage += `--${relatedBoundary}\n`;
-  }
-
-  // If we are nested, we need to specify that this next part is the alternative container
-  if (mixedBoundary || relatedBoundary) {
-    rawMessage += `Content-Type: multipart/alternative; boundary="${altBoundary}"\n\n`;
-  }
-
-  // The plain-text alternative comes first: `multipart/alternative` is ordered
-  // least-rich to most-rich (RFC 2046 §5.1.4), and clients render the last part they
-  // can display. Emitting these the other way round would show plain text to everyone.
-  //
-  // Skipped entirely when the conversion yields nothing (an image-only email, say).
-  // An empty text part is worse than no text part: it is the exact shape of the
-  // filter-evasion message the spam rules are looking for.
-  const plainText = content.text ?? htmlToPlainText(content.html);
-  if (plainText.trim().length > 0) {
-    rawMessage += `--${altBoundary}
-Content-Type: text/plain; charset=utf-8
-Content-Transfer-Encoding: quoted-printable
-
-${encodeQuotedPrintable(plainText)}
-`;
-  }
-
-  // The alternative part content (always contains HTML)
-  rawMessage += `--${altBoundary}
-Content-Type: text/html; charset=utf-8
-Content-Transfer-Encoding: quoted-printable
-
-${encodeQuotedPrintable(content.html)}
---${altBoundary}--
-`;
-
-  // Add inline attachments to the related container
-  if (relatedBoundary) {
-    const inlineAttachments = attachments?.filter(a => a.disposition === 'inline') ?? [];
-    for (const attachment of inlineAttachments) {
-      rawMessage += `\n--${relatedBoundary}
-Content-Type: ${sanitizeHeaderValue(attachment.contentType)}
-Content-Transfer-Encoding: base64
-Content-ID: <${sanitizeHeaderValue(attachment.contentId || attachment.filename).replace(/[<>]/g, '')}>
-Content-Disposition: inline;
- ${formatFilenameParameter(attachment.filename)}
-
-${breakLongLines(attachment.content, 76)}`;
-    }
-    rawMessage += `\n--${relatedBoundary}--`;
-  }
-
-  // Add regular attachments to the mixed container
-  if (mixedBoundary) {
-    const regularAttachments = attachments?.filter(a => (a.disposition ?? 'attachment') === 'attachment') ?? [];
-    for (const attachment of regularAttachments) {
-      rawMessage += `\n--${mixedBoundary}
-Content-Type: ${sanitizeHeaderValue(attachment.contentType)}
-Content-Transfer-Encoding: base64
-Content-Disposition: attachment;
- ${formatFilenameParameter(attachment.filename)}
-
-${breakLongLines(attachment.content, 76)}`;
-    }
-    rawMessage += `\n--${mixedBoundary}--`;
-  }
-
-  // Determine which configuration set to use
-  // Only use NO_TRACKING if tracking toggle is enabled AND tracking is disabled
+/** Hand a built message to SES */
+export async function sendRaw(
+  {raw, source, destination, tracking = true, projectId}: SendRawParams,
+  client = sendClient,
+): Promise<{messageId: string}> {
   const configurationSetName =
     TRACKING_TOGGLE_ENABLED && !tracking ? SES_CONFIGURATION_SET_NO_TRACKING : SES_CONFIGURATION_SET;
 
-  return {
-    source: from.email,
-    destinations,
-    configurationSetName,
-    mime: rawMessage,
-  };
-}
-
-async function submitWith(
-  client: SES,
-  {source, destinations, configurationSetName, mime}: RawEmail,
-): Promise<{messageId: string}> {
   const response = await client.sendRawEmail({
-    Destinations: destinations,
+    Destinations: [destination],
     ConfigurationSetName: configurationSetName,
-    RawMessage: {
-      Data: new TextEncoder().encode(mime),
-    },
+    RawMessage: {Data: new TextEncoder().encode(raw)},
     Source: source,
+    ...(projectId && {Tags: [{Name: SES_PROJECT_TAG, Value: projectId}]}),
   });
 
   if (!response.MessageId) {
@@ -340,21 +121,20 @@ async function submitWith(
   return {messageId: response.MessageId};
 }
 
-/**
- * Submit an email built by {@link buildRawEmail} to AWS SES, in a single attempt. When it fails,
- * `classifySendFailure` tells whether another attempt is safe.
- */
-export async function submitRawEmail(email: RawEmail): Promise<{messageId: string}> {
-  // Awaited so the function stays in the async stack trace of a failed send.
-  return await submitWith(sendClient, email);
-}
-
-/**
- * Send a raw email via AWS SES with full MIME formatting. Keeps the SDK's retries: a campaign test
- * send, the only caller, is answered to the user directly, and a duplicate test message is harmless.
- */
-export async function sendRawEmail(params: SendRawEmailParams): Promise<{messageId: string}> {
-  return await submitWith(ses, buildRawEmail(params));
+/** Build and send in one step, for a send that has no email row (a campaign test) */
+export async function sendRawEmail(
+  params: RawMessageParams & Pick<SendRawParams, 'tracking' | 'projectId'>,
+): Promise<{messageId: string}> {
+  return sendRaw(
+    {
+      raw: buildRawMessage(params),
+      source: params.from.email,
+      destination: params.to.email,
+      tracking: params.tracking,
+      projectId: params.projectId,
+    },
+    ses,
+  );
 }
 
 /**
@@ -375,7 +155,6 @@ export const getIdentities = async (domains: string[]): Promise<{domain: string;
  * Verify a domain and get DKIM tokens for DNS configuration
  */
 export const verifyDomain = async (domain: string): Promise<string[]> => {
-  // Verify DKIM for the domain
   const DKIM = await ses.verifyDomainDkim({Domain: domain});
 
   // Set custom MAIL FROM domain. The subdomain defaults to `plunk` and can be
@@ -390,9 +169,6 @@ export const verifyDomain = async (domain: string): Promise<string[]> => {
   return DKIM.DkimTokens ?? [];
 };
 
-/**
- * Get DKIM verification attributes for a domain
- */
 export const getDomainVerificationAttributes = async (domain: string) => {
   const attributes = await ses.getIdentityDkimAttributes({
     Identities: [domain],
@@ -425,6 +201,33 @@ export const getDomainVerificationAttributes = async (domain: string) => {
 };
 
 /**
+ * DKIM and custom MAIL FROM status for up to 100 domains in two SES calls. A domain SES doesn't
+ * know is absent from the result.
+ */
+export const getDomainAuthentication = async (
+  domains: string[],
+): Promise<Map<string, {dkim: string; mailFrom: string | null}>> => {
+  const result = new Map<string, {dkim: string; mailFrom: string | null}>();
+  if (domains.length === 0) return result;
+
+  const [dkim, mailFrom] = await Promise.all([
+    ses.getIdentityDkimAttributes({Identities: domains}),
+    ses.getIdentityMailFromDomainAttributes({Identities: domains}),
+  ]);
+
+  for (const [domain, attributes] of Object.entries(dkim.DkimAttributes ?? {})) {
+    const mailFromAttributes = mailFrom.MailFromDomainAttributes?.[domain];
+    result.set(domain, {
+      dkim: attributes.DkimVerificationStatus ?? 'NotStarted',
+      // A MAIL FROM domain that was never set has no status at all.
+      mailFrom: mailFromAttributes?.MailFromDomain ? (mailFromAttributes.MailFromDomainStatus ?? 'Pending') : null,
+    });
+  }
+
+  return result;
+};
+
+/**
  * Disable bounce/complaint forwarding for a verified domain
  */
 export const disableFeedbackForwarding = async (domain: string): Promise<void> => {
@@ -434,9 +237,6 @@ export const disableFeedbackForwarding = async (domain: string): Promise<void> =
   });
 };
 
-/**
- * Delete a verified domain identity from AWS SES
- */
 export const deleteIdentity = async (domain: string): Promise<void> => {
   await ses.deleteIdentity({Identity: domain});
 };

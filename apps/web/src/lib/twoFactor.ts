@@ -28,13 +28,22 @@ export function usePasskeysSupported(): boolean {
  * Signs in with a passkey: as the second step of the sign-in `challenge` names, or, without one, on its own. Resolves
  * once the session cookie is set.
  */
-export async function signInWithPasskey(challenge?: string): Promise<void> {
+export function signInWithPasskey(challenge?: string): Promise<void> {
+  return authenticatePasskey('passkey', challenge);
+}
+
+/** Confirm a sensitive action without replacing the current session. */
+export function confirmWithPasskey(): Promise<void> {
+  return authenticatePasskey('step-up');
+}
+
+async function authenticatePasskey(path: 'passkey' | 'step-up', challenge?: string): Promise<void> {
   const started = await network.fetch<
     {challenge: string; options: AuthenticationOptions},
     typeof TwoFactorSchemas.passkeyOptions
-  >('POST', '/two-factor/passkey/options', challenge ? {challenge} : {});
+  >('POST', `/two-factor/${path}/options`, challenge ? {challenge} : {});
   const response = await startAuthentication({optionsJSON: started.options});
-  await network.fetch<unknown, typeof TwoFactorSchemas.passkey>('POST', '/two-factor/passkey', {
+  await network.fetch<unknown, typeof TwoFactorSchemas.passkey>('POST', `/two-factor/${path}`, {
     challenge: started.challenge,
     response: response as unknown as (typeof TwoFactorSchemas.passkey)['_input']['response'],
   });

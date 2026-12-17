@@ -1,5 +1,5 @@
 import {type Campaign, CampaignStatus, Prisma, type Topic, TemplateType, TopicBasis} from '@plunk/db';
-import type {FilterCondition} from '@plunk/types';
+import type {FilterCondition} from '@plunk/shared';
 
 import {prisma} from '../database/prisma.js';
 import {ErrorCode, HttpException, NotFound} from '../exceptions/index.js';

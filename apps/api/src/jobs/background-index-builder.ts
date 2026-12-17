@@ -1,7 +1,7 @@
-import {PrismaClient} from '@prisma/client';
+import {PrismaClient} from '@plunk/db';
 import signale from 'signale';
 
-import {DIRECT_DATABASE_URL} from '../app/constants.js';
+import {DIRECT_DATABASE_URL, NODE_ENV} from '../app/constants.js';
 
 /**
  * Background Index Builder
@@ -43,6 +43,12 @@ interface StatisticsTarget {
 
 // Ordered cheapest first, so the quick wins land before the long emails build
 const INDEXES: BackgroundIndex[] = [
+  {
+    // Requests made by one API key, most recent first. api_requests keeps 30 days, so this
+    // is small next to the emails builds, but it is written on every API call.
+    name: 'api_requests_apiKeyId_createdAt_idx',
+    sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS "api_requests_apiKeyId_createdAt_idx" ON "api_requests"("apiKeyId", "createdAt" DESC) WHERE "apiKeyId" IS NOT NULL`,
+  },
   {
     // Contact list: ORDER BY createdAt DESC, id DESC LIMIT n as an ordered walk instead of
     // sorting every contact in the project. Only the default descending sort is covered,
@@ -97,6 +103,27 @@ const INDEXES: BackgroundIndex[] = [
     sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS "emails_scheduledFor_scheduled_idx" ON "emails"("scheduledFor") WHERE "status" = 'SCHEDULED'`,
   },
   {
+    // Retention cleanup (email-body-cleanup-processor): each batch takes the oldest emails
+    // past the window that still have a body or attachments. Partial, so cleared rows drop
+    // out and every batch is a short range scan instead of a walk past every old email.
+    // The predicate must match the job's `"body" <> '' OR "attachments" IS NOT NULL`
+    // character for character, or the planner will not use it. Supersedes the body-only
+    // index from migration 20260710140000, which misses rows whose body was blanked before
+    // attachments were cleared.
+    name: 'emails_createdAt_purgeable_idx',
+    sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS "emails_createdAt_purgeable_idx" ON "emails"("createdAt") WHERE "body" <> '' OR "attachments" IS NOT NULL`,
+    replaces: 'emails_createdAt_unpurged_idx',
+  },
+  {
+    // Retention cleanup of received email (email-body-cleanup-processor): the body copy in
+    // email.received events past the window. Partial, so cleared events drop out and each
+    // batch is a short range scan instead of a walk past every old event. The predicate must
+    // match the job's `"name" = 'email.received' AND ("data" -> 'body') IS NOT NULL`
+    // character for character, or the planner will not use it.
+    name: 'events_createdAt_inbound_body_idx',
+    sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS "events_createdAt_inbound_body_idx" ON "events"("createdAt") WHERE "name" = 'email.received' AND ("data" -> 'body') IS NOT NULL`,
+  },
+  {
     // Dashboard and analytics stats: per-project counts over a createdAt range. INCLUDE
     // lets those counts be answered from the index alone, without fetching email rows,
     // which are wide because of the stored body. Covers every column the analytics
@@ -105,6 +132,13 @@ const INDEXES: BackgroundIndex[] = [
     name: 'emails_projectId_createdAt_stats_idx',
     sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS "emails_projectId_createdAt_stats_idx" ON "emails"("projectId", "createdAt") INCLUDE ("sourceType", "simulated", "sentAt", "deliveredAt", "openedAt", "clickedAt", "bouncedAt", "complainedAt")`,
     replaces: 'emails_projectId_createdAt_idx',
+  },
+  {
+    // One email per contact per campaign: CampaignService.processBatch skips contacts that
+    // already have one, and this stops two runs of the same batch both getting past that
+    // check. If old duplicates exist the build fails and is logged; the skip still holds.
+    name: 'emails_campaignId_contactId_key',
+    sql: `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "emails_campaignId_contactId_key" ON "emails"("campaignId", "contactId") WHERE "campaignId" IS NOT NULL`,
   },
 ];
 
@@ -211,7 +245,7 @@ async function ensureStatisticsTarget(client: PrismaClient, stats: StatisticsTar
 }
 
 export async function buildBackgroundIndexes(): Promise<void> {
-  if (process.env.NODE_ENV !== 'production') {
+  if (NODE_ENV !== 'production') {
     return;
   }
 

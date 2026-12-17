@@ -1,15 +1,9 @@
-import type {EmailBodyCleanupJobData} from '@plunk/types';
-import type {Job} from 'bullmq';
 import {EmailStatus} from '@plunk/db';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {EMAIL_BODY_RETENTION_DAYS} from '../../app/constants';
-import {processCleanup} from '../email-body-cleanup-processor';
-
-function cleanupJob() {
-  return {updateProgress: vi.fn()} as unknown as Job<EmailBodyCleanupJobData>;
-}
+import {clearExpiredEmailBodies} from '../email-body-cleanup-processor';
 
 describe('email body cleanup', () => {
   const prisma = getPrismaClient();
@@ -44,7 +38,7 @@ describe('email body cleanup', () => {
     const recent = await emailFrom(89);
 
     expect(EMAIL_BODY_RETENTION_DAYS).toBe(90);
-    await expect(processCleanup(cleanupJob())).resolves.toEqual({cleared: 1});
+    await expect(clearExpiredEmailBodies()).resolves.toMatchObject({cleared: 1});
 
     expect(await bodyOf(old.id)).toBe('');
     expect(await bodyOf(recent.id)).toBe('<p>Hello</p>');
@@ -54,7 +48,7 @@ describe('email body cleanup', () => {
     const old = await emailFrom(31);
     const recent = await emailFrom(29);
 
-    await expect(processCleanup(cleanupJob(), 30)).resolves.toEqual({cleared: 1});
+    await expect(clearExpiredEmailBodies(30)).resolves.toMatchObject({cleared: 1});
 
     expect(await bodyOf(old.id)).toBe('');
     expect(await bodyOf(recent.id)).toBe('<p>Hello</p>');
@@ -63,7 +57,7 @@ describe('email body cleanup', () => {
   it('keeps every body when the retention is 0', async () => {
     const old = await emailFrom(3650);
 
-    await expect(processCleanup(cleanupJob(), 0)).resolves.toEqual({cleared: 0});
+    await expect(clearExpiredEmailBodies(0)).resolves.toMatchObject({cleared: 0});
 
     expect(await bodyOf(old.id)).toBe('<p>Hello</p>');
   });
@@ -73,7 +67,7 @@ describe('email body cleanup', () => {
     const sending = await emailFrom(31, EmailStatus.SENDING);
     const failed = await emailFrom(31, EmailStatus.FAILED);
 
-    await expect(processCleanup(cleanupJob(), 30)).resolves.toEqual({cleared: 1});
+    await expect(clearExpiredEmailBodies(30)).resolves.toMatchObject({cleared: 1});
 
     expect(await bodyOf(pending.id)).toBe('<p>Hello</p>');
     expect(await bodyOf(sending.id)).toBe('<p>Hello</p>');

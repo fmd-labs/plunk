@@ -1,15 +1,15 @@
 import {Prisma} from '@plunk/db';
-import type {CampaignCancelCleanupJobData} from '@plunk/types';
+import {SES_OUTCOME_UNKNOWN} from '../utils/sesSendFailure.js';
 import type {Job} from 'bullmq';
-import {Worker} from 'bullmq';
-import type {RedisOptions} from 'ioredis';
 import signale from 'signale';
 
-import {REDIS_URL} from '../app/constants.js';
+import type {CampaignCancelCleanupJobData} from './jobData.js';
 import {prisma} from '../database/prisma.js';
 import {CampaignService} from '../services/CampaignService.js';
-import {parseRedisUrl} from '../utils/redis.js';
-import {SES_OUTCOME_UNKNOWN} from '../utils/sesSendFailure.js';
+
+import {inBatches} from './batches.js';
+import {defineJob} from './job.js';
+import {campaignCancelCleanupQueue} from './queues.js';
 
 /**
  * Campaign Cancel Cleanup Worker
@@ -36,9 +36,8 @@ const BATCH_PAUSE_MS = 50;
  * Delete a cancelled campaign's unsent emails, a bounded batch at a time.
  *
  * Exported for tests: this is the one piece of raw SQL in the cancel path, and the
- * predicates it encodes -- never a stamped row, never a row that may have reached SES,
- * never a row from a later send -- are the difference between clearing a queue and
- * destroying delivery history.
+ * predicates it encodes -- never a stamped row, never a row from a later send -- are
+ * the difference between clearing a queue and destroying delivery history.
  *
  * `onBatch` is called after each full batch so the worker can report progress without
  * this function knowing about jobs.
@@ -48,8 +47,6 @@ export async function deleteUnsentCampaignEmails(
   cutoff: Date,
   onBatch?: (deletedSoFar: number) => Promise<void>,
 ): Promise<number> {
-  let totalDeleted = 0;
-
   // Never a row that has been stamped, nor one that may have reached SES: SENDING (inside its SES
   // call) or FAILED with an unknown SES outcome, both of which `hasDepartedEmail` counts as sent and
   // `completeCancelRevert` re-checks after this. Repeated on the DELETE itself because a row that
@@ -60,13 +57,9 @@ export async function deleteUnsentCampaignEmails(
     AND ("error" IS NULL OR "error" NOT LIKE ${`${SES_OUTCOME_UNKNOWN}%`})
   `;
 
-  for (;;) {
-    // deleteMany has no LIMIT, so each statement is bounded by a subselect. Scoped to
-    // unsent rows (above), and to rows that predate the cancellation so a later send's
-    // emails are never touched.
-    // Served by the campaignId index; deleting cascades each row's events, of which an
-    // email that never sent has none.
-    const deleted = await prisma.$executeRaw`
+  return inBatches(
+    BATCH_SIZE,
+    () => prisma.$executeRaw`
       DELETE FROM "emails"
       WHERE "id" IN (
         SELECT "id" FROM "emails"
@@ -76,18 +69,9 @@ export async function deleteUnsentCampaignEmails(
         LIMIT ${BATCH_SIZE}
       )
       AND ${unsent}
-    `;
-
-    totalDeleted += deleted;
-
-    if (deleted < BATCH_SIZE) {
-      return totalDeleted;
-    }
-
-    await onBatch?.(totalDeleted);
-    // Breathe between batches so a large cleanup does not crowd out live sending.
-    await new Promise(resolve => setTimeout(resolve, BATCH_PAUSE_MS));
-  }
+    `,
+    {pauseMs: BATCH_PAUSE_MS, onBatch},
+  );
 }
 
 async function processCleanup(job: Job<CampaignCancelCleanupJobData>): Promise<{deleted: number; status: string}> {
@@ -112,31 +96,10 @@ async function processCleanup(job: Job<CampaignCancelCleanupJobData>): Promise<{
   return {deleted: totalDeleted, status};
 }
 
-export function createCampaignCancelCleanupWorker(): Worker<CampaignCancelCleanupJobData> {
-  const redisConnection: RedisOptions = {
-    maxRetriesPerRequest: null,
-    enableReadyCheck: false,
-    ...parseRedisUrl(REDIS_URL),
-  };
-
-  const worker = new Worker<CampaignCancelCleanupJobData>('campaign-cancel-cleanup', processCleanup, {
-    connection: redisConnection,
-    // One campaign at a time: this competes for the same table as live sending, and
-    // the cleanups have no reason to run in parallel.
-    concurrency: 1,
-  });
-
-  worker.on('completed', job => {
-    signale.success(`[CAMPAIGN-CANCEL-CLEANUP] Job ${job.id} completed:`, job.returnvalue);
-  });
-
-  worker.on('failed', (job, err) => {
-    signale.error(`[CAMPAIGN-CANCEL-CLEANUP] Job ${job?.id} failed:`, err);
-  });
-
-  worker.on('error', err => {
-    signale.error('[CAMPAIGN-CANCEL-CLEANUP] Worker error:', err);
-  });
-
-  return worker;
-}
+export const campaignCancelCleanupJob = defineJob({
+  queue: campaignCancelCleanupQueue,
+  process: processCleanup,
+  // One campaign at a time: this competes for the same table as live sending, and
+  // the cleanups have no reason to run in parallel.
+  settings: {concurrency: 1},
+});

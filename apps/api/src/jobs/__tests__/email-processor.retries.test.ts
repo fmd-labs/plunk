@@ -1,11 +1,12 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {CampaignStatus, EmailStatus, TrackingMode} from '@plunk/db';
-import {toPrismaJson} from '@plunk/types';
+import {toPrismaJson} from '../../database/json.js';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {prisma as runtimePrisma} from '../../database/prisma.js';
 import {CampaignService} from '../../services/CampaignService.js';
-import {emailQueue} from '../../services/QueueService.js';
-import {createEmailWorker} from '../email-processor';
+import {emailQueue} from '../../jobs/queues.js';
+import {startWorker} from '../job.js';
+import {emailJob} from '../email-processor';
 
 // The two places where the retry fix (FORK.md D04) meets code that upstream `next` added after it
 // was written: the cancelled-campaign guard and the `simulated` stamp. The fix's own cases live in
@@ -13,7 +14,7 @@ import {createEmailWorker} from '../email-processor';
 
 const sesMocks = vi.hoisted(() => ({
   getSendingQuota: vi.fn(),
-  submitRawEmail: vi.fn(),
+  sendRaw: vi.fn(),
 }));
 
 // Messages are built for real; only the submission to SES is faked.
@@ -23,7 +24,7 @@ vi.mock('../../services/SESService.js', async importOriginal => ({
 }));
 
 vi.mock('../../services/MeterService.js', () => ({
-  MeterService: {recordEmailSent: vi.fn().mockResolvedValue(undefined)},
+  MeterService: {recordDelivered: vi.fn().mockResolvedValue(undefined)},
 }));
 
 const SIMULATOR_ADDRESS = 'bounce@simulator.amazonses.com';
@@ -69,7 +70,7 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       sentLast24Hours: 0,
       max24HourSend: 200,
     });
-    sesMocks.submitRawEmail.mockReset().mockResolvedValue({messageId: 'mock-message-id'});
+    sesMocks.sendRaw.mockReset().mockResolvedValue({messageId: 'mock-message-id'});
     const {project} = await factories.createUserWithProject({}, {tracking: TrackingMode.ENABLED});
     projectId = project.id;
   });
@@ -85,14 +86,14 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       campaignId: campaign.id,
       status: EmailStatus.PENDING,
     });
-    sesMocks.submitRawEmail.mockImplementationOnce(async () => {
+    sesMocks.sendRaw.mockImplementationOnce(async () => {
       // Cancelled while SES accepts the message; both SENT writes then fail, so only the job's
       // checkpoint knows the message left.
       await prisma.campaign.update({where: {id: campaign.id}, data: {status: CampaignStatus.CANCELLED}});
       failAcceptedWrites({fallbackToo: true});
       return {messageId: 'ses-cancelled-campaign'};
     });
-    const worker = await createEmailWorker();
+    const worker = await startWorker(emailJob);
 
     try {
       await enqueue(email.id, 'cancelled-checkpoint');
@@ -104,7 +105,7 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       await worker.close();
     }
 
-    expect(sesMocks.submitRawEmail).toHaveBeenCalledOnce();
+    expect(sesMocks.sendRaw).toHaveBeenCalledOnce();
 
     // The SENT row is what keeps the cancel terminal: FAILED without sentAt would read as never
     // sent, and a repeated cancel would queue the revert to DRAFT.
@@ -120,11 +121,11 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       campaignId: campaign.id,
       status: EmailStatus.PENDING,
     });
-    sesMocks.submitRawEmail.mockImplementationOnce(async () => {
+    sesMocks.sendRaw.mockImplementationOnce(async () => {
       await prisma.campaign.update({where: {id: campaign.id}, data: {status: CampaignStatus.CANCELLED}});
       throw Object.assign(new Error('transient SES failure'), {$metadata: {httpStatusCode: 503}});
     });
-    const worker = await createEmailWorker();
+    const worker = await startWorker(emailJob);
 
     try {
       await enqueue(email.id, 'cancelled-retry');
@@ -136,7 +137,7 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       await worker.close();
     }
 
-    expect(sesMocks.submitRawEmail).toHaveBeenCalledOnce();
+    expect(sesMocks.sendRaw).toHaveBeenCalledOnce();
   });
 
   it('stamps simulated on the fallback SENT write, from the recipient override', async () => {
@@ -146,11 +147,11 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       where: {id: email.id},
       data: {headers: toPrismaJson({'X-Plunk-Recipient-Override': SIMULATOR_ADDRESS})},
     });
-    sesMocks.submitRawEmail.mockImplementationOnce(async () => {
+    sesMocks.sendRaw.mockImplementationOnce(async () => {
       failAcceptedWrites({fallbackToo: false});
       return {messageId: 'ses-simulated-fallback'};
     });
-    const worker = await createEmailWorker();
+    const worker = await startWorker(emailJob);
 
     try {
       await enqueue(email.id, 'simulated-fallback');
@@ -164,18 +165,18 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       await worker.close();
     }
 
-    expect(sesMocks.submitRawEmail).toHaveBeenCalledOnce();
-    expect(sesMocks.submitRawEmail).toHaveBeenCalledWith(expect.objectContaining({destinations: [SIMULATOR_ADDRESS]}));
+    expect(sesMocks.sendRaw).toHaveBeenCalledOnce();
+    expect(sesMocks.sendRaw).toHaveBeenCalledWith(expect.objectContaining({destination: SIMULATOR_ADDRESS}));
   });
 
   it('stamps simulated when a checkpointed retry records the acceptance', async () => {
     const contact = await factories.createContact({projectId, email: SIMULATOR_ADDRESS});
     const email = await factories.createEmail(projectId, contact.id, {status: EmailStatus.PENDING});
-    sesMocks.submitRawEmail.mockImplementationOnce(async () => {
+    sesMocks.sendRaw.mockImplementationOnce(async () => {
       failAcceptedWrites({fallbackToo: true});
       return {messageId: 'ses-simulated-retry'};
     });
-    const worker = await createEmailWorker();
+    const worker = await startWorker(emailJob);
 
     try {
       await enqueue(email.id, 'simulated-retry');
@@ -187,6 +188,6 @@ describe('Email processor retries: cancelled campaigns and simulated sends', () 
       await worker.close();
     }
 
-    expect(sesMocks.submitRawEmail).toHaveBeenCalledOnce();
+    expect(sesMocks.sendRaw).toHaveBeenCalledOnce();
   });
 });

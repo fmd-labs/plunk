@@ -7,12 +7,26 @@ removes a divergence updates this file in the same pull request.
 ## Base
 
 - **Upstream:** [useplunk/plunk](https://github.com/useplunk/plunk), branch `next`
-- **Merge base:** `37e5f818e8087fc5947ecdc399b7f59efed0b342` (`v0.18.0` plus upstream `next` up to "Merge pull
-  request #587", 2026-11-09)
-- **Upstream image of the merge base:**
-  `ghcr.io/useplunk/plunk:sha-37e5f81@sha256:fd4c92d891df6f3ca29c62eb33de093c6fdd829beefecc1a8436c6d9de0e9f02` (see
-  **Roll back to an upstream image**)
-- **Fork created:** 2026-09-23. Last upstream sync: 2026-11-10.
+- **Merge base:** `7d49dfaf0ef067e6083d3a0968542cc817455fcd` (v0.20.0 plus 46 commits on upstream `next`).
+- **Fork created:** 2026-09-23. Last upstream sync: 2026-12-17.
+- **Upstream image:** `ghcr.io/useplunk/plunk:sha-7d49dfa@sha256:8de0d18ecc0afeffcd2f0bb519c2d4f48f82c9630092ed028fe47f4add38f1ad`.
+  Read [Rollback notes](#rollback-notes) before you switch images.
+
+### Changes since 0.18.0-fork.3
+
+The [upstream changelog](CHANGELOG.md) covers 0.19 and 0.20. The [full comparison](https://github.com/useplunk/plunk/compare/37e5f818...7d49dfaf)
+also includes the changes after 0.20.0. In particular:
+
+- 0.19 adds authenticator login, Turnstile, terms acceptance, EUR billing for new subscriptions, HTTP MCP
+  and a new wiki. The dashboard and docs serve their fonts locally. Retention covers attachments and inbound
+  copies. Webhook delivery connects to the address it validated.
+- 0.20 hashes existing project keys and adds permission levels, domain limits, attribution and step-up checks.
+  The fork keeps its narrower draft and sync keys (D37) and the existing factors and passkeys (D39).
+  Authentik uses the same OAuth completion path. Check domain collisions and the encryption key before upgrading.
+- Later commits move the build to pnpm, centralize validation, errors, job definitions and template variables,
+  and change campaign admission, billing and delivery. Keep the upstream conditional start, project halt and
+  domain checks when adapting D17–D25 and D32–D36. The dashboard now shares forms, hooks and API types.
+  Gmail alias checks, proxy IP handling and cold outreach classification also changed.
 
 ## Policy
 
@@ -21,7 +35,7 @@ removes a divergence updates this file in the same pull request.
   an upstream image**) and an upstream migration never collides with the fork's. The divergence audit (D02) enforces
   what it can.
   - **Migrations.** Upstream's migrations and `migration_lock.toml` are never changed. Every fork migration has its own
-    directory named `<timestamp>_fork_<name>` (lowercase; `yarn workspace @plunk/db migrate:dev --name fork_<name>`
+    directory named `<timestamp>_fork_<name>` (lowercase; `pnpm --filter @plunk/db migrate:dev --name fork_<name>`
     makes one), and is never edited or deleted once merged: a mistake is fixed by a later fork migration.
   - **Names.** Every table, enum, index and constraint the fork creates, and every column it adds to an upstream
     table, has a database name starting with `fork_` (`@@map`, `@map`, `map:`; constraint and index names of a `fork_`
@@ -74,8 +88,9 @@ It skips HTML comments and fenced code blocks.
   - `README.md`
   - `FORK.md`
   - `CLAUDE.md`
-- **What:** a notice at the top of `README.md` linking to this file; this file; an instruction in `CLAUDE.md` that
-  every divergence is recorded here and that schema changes follow the **Policy** above.
+  - `AGENTS.md`
+- **What:** The root README contains setup and maintenance instructions. `AGENTS.md` links to it.
+  This replaces the separate upstream `CLAUDE.md` and keeps the fork policy here.
 - **Remove when:** never (fork-only).
 
 ### D02 — Fork checks in CI
@@ -95,13 +110,13 @@ It skips HTML comments and fenced code blocks.
     must be in the workflow inventory with the state it has in this repository's Actions settings. Run it locally with
     `FORK_AUDIT_UPSTREAM_REF=upstream/next node scripts/fork/audit-divergence.mjs --working-tree` after
     `git fetch upstream`; workflow states are only compared in CI.
-  - **Strict type checks:** `yarn build --filter=api --filter=smtp` fails on type errors (upstream's `Type check` step
+  - **Strict type checks:** `pnpm build --filter=api --filter=smtp` fails on type errors (upstream's `Type check` step
     never fails), and the fork's test code is type-checked with Vitest's module resolution, `@plunk/*` aliases and
     globals (`node scripts/fork/typecheck-changed-tests.mjs`): every line of the test files the fork adds, and the
     lines it adds to upstream test files. Upstream's own test code is not type-clean and is not checked, so an error
     that fork code causes on an unchanged upstream line is not reported either. A canary file with a known error
     proves that `tsc` type-checked at all.
-  - **API reference:** `apps/wiki/openapi.json` must parse, and `yarn workspace wiki generate-docs` must succeed.
+  - **API reference:** `apps/wiki/openapi.json` must parse, and `pnpm --filter wiki generate-docs` must succeed.
 - **Remove when:** never (fork-only).
 
 ### D03 — Fork image releases
@@ -137,7 +152,8 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/jobs/email-processor.ts`
   - `apps/api/src/jobs/__tests__/email-processor.test.ts`
   - `apps/api/src/jobs/__tests__/email-processor.retries.test.ts`
-  - `packages/types/src/jobs/email.ts`
+  - `apps/api/src/jobs/__tests__/emailSendStates.test.ts`
+  - `apps/api/src/jobs/jobData.ts`
 - **What:** upstream marks an email `FAILED` on its first failure of any kind, so the queue's retries find a
   non-`PENDING` row and never send it. With this change:
   - A failure before the SES call, or an SES answer of HTTP 429, 5xx or throttling, keeps the email `PENDING` for the
@@ -196,12 +212,10 @@ It skips HTML comments and fenced code blocks.
 - **Files:**
   - `apps/api/src/services/SESService.ts`
   - `apps/api/src/services/__tests__/SESService.rawEmail.test.ts`
-- **What:** `sendRawEmail` is split in two: `buildRawEmail(params)` builds the MIME message and the values SES takes
-  with it (`Source`, `Destinations`, configuration set) without contacting SES, and `submitRawEmail(email)` sends the
-  result. `sendRawEmail` calls both; the split itself changed nothing it does (D07 then gave queued sends a client of
-  their own, which `sendRawEmail` does not use, and D08 changed how messages are built). `SESService.rawEmail.test.ts` pins the exact message bytes
-  for each MIME layout (alternative only, related, mixed, mixed with related); the expected messages were recorded from
-  upstream's implementation before the split.
+  - `apps/api/src/utils/mime.ts`
+- **What:** Upstream now separates `buildRawMessage` in `utils/mime.ts` from `sendRaw` in
+  `SESService.ts`. The fork tests exact MIME output and selects the single-attempt SES client for queued mail.
+  Test sends keep the default client.
 - **Why:** a caller can finish building a message, and everything that can fail while doing so, before it commits to
   sending; later changes to message building need byte-level regression tests.
 - **Remove when:** upstream separates building a message from sending it. `SESService.rawEmail.test.ts` then goes
@@ -291,50 +305,26 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/services/__tests__/SESService.headers.test.ts`
   - `apps/api/src/services/__tests__/SESService.rawEmail.test.ts`
   - `packages/shared/src/__tests__/send-schema.headers.test.ts`
-- **What:** upstream writes custom header values, attachment content types and Content-IDs into the message as they
-  are. With this change:
-  - A custom `X-` header value is encoded like the subject (upstream's `encodeHeaderValue`), as `X-` headers are
-    unstructured text by convention. Other custom headers (addresses, URLs, message IDs) have a structure that encoded
-    words would break, and only lose their control characters.
-  - Control characters in a custom header value, an address (sender, recipients, reply-to), an attachment content
-    type or a Content-ID become spaces (`sanitizeHeaderValue`), so a value read from a stored email cannot add
-    headers: a campaign's sender and reply-to are stored without an address check, and upstream's `formatMailbox`
-    cleans only the display name. A custom header whose name is not
-    an RFC 5322 field name is left out, and angle brackets leave a Content-ID taken from a file name.
-  - The send schema rejects line breaks in recipient names, the sender `name` and attachment content types, and
-    header names that are not RFC 5322 field names.
+  - `apps/smtp/src/message.ts`
+- **What:** Upstream now rejects controls in attachment content types. The MIME builder rejects line
+  breaks in addresses, attachment fields and header values, and rejects invalid header names. The fork
+  also encodes unstructured `X-` headers, removes controls from structured header values and rejects
+  reserved `X-Plunk-` headers on API sends. Tests cover each layer, including stored values.
 - **Sync to 0.18:** the fork's own encoders of subjects, display names and file names (base64 encoded words, an RFC
   2047 `name` on the attachment's Content-Type) gave way to upstream's (`Q` encoded words, RFC 2231 file names only).
   Both are standard; non-ASCII subjects and names now go out in upstream's form.
 - **Remove when:** upstream sanitizes custom headers and attachment parts.
 
-### D09 — Project cancellation reaches prioritized jobs
+### D09 — Project cancellation covers prioritized jobs
 
 - **Since:** 2026-09-24
-- **Kind:** fix
-- **Upstream:** not proposed
+- **Kind:** test
+- **Upstream:** The project halt now settles pending work in PostgreSQL. This replaces the fork's queue scan.
 - **Files:**
-  - `apps/api/src/services/QueueService.ts`
   - `apps/api/src/services/__tests__/QueueService.cancelAllProjectJobs.test.ts`
-- **What:** every email job is queued with a priority, so it waits in BullMQ's `prioritized` state, which
-  `cancelAllProjectJobs` never read: disabling a project removed none of its queued emails, and the worker then spent
-  its rate limit failing them one by one. Cancellation now reads the `delayed`, `prioritized` and `waiting` states of
-  the email and campaign batch queues (`removeProjectJobs`), in the order jobs move between them, and removes the project's jobs a page at a time, with
-  one ownership lookup per page instead of one per job, so it holds one page of jobs rather than every job of a large
-  campaign. Pages are read from the newest job down, so jobs a worker takes meanwhile do not make it skip any. It keeps
-  the jobs that settle an email that may already be out: one that checkpointed an SES acceptance (D04), which records it
-  as sent, and the retry of an email left `SENDING`. A job that cannot be removed, or that is gone by the time it is
-  read, no longer stops the cancellation. Each part is cleared on its own: one that fails leaves the others to be
-  cleared, the project's pending emails are failed all the same, and the first failure is raised after that.
-  `getStats` counts prioritized jobs.
-- **Sync to 0.18:** upstream now cancels a disabled project's scheduled campaigns, scheduled transactional emails and
-  workflow executions by their database state, which replaced the fork's reading of the scheduled campaign and
-  workflow queues; those parts run inside the fork's per-part isolation. Upstream's
-  `QueueService.cancelAllProjectJobs.test.ts` holds the fork's tests too.
-- **Known issue:** a send attempt that fails with its email left `SENDING` after the email's ownership was looked up,
-  and queues its retry before the job is removed, loses that retry: the email stays `SENDING` until D25's sweep fails
-  it as an unknown outcome.
-- **Remove when:** upstream cancels prioritized email jobs and campaign batches.
+- **What:** Test prioritized and delayed jobs, another project's jobs and checkpoint recovery after a halt.
+- **Why:** Removing an active job can lose its SES acceptance. The worker must still record that acceptance.
+- **Remove when:** upstream tests cover these cases.
 
 ### D10 — Configurable email send retries
 
@@ -349,6 +339,7 @@ It skips HTML comments and fenced code blocks.
   - `.env.self-host.example`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
   - `docker-compose.yml`
+  - `apps/api/src/jobs/queues.ts`
 - **What:** `EMAIL_SEND_ATTEMPTS` (default `3`, from `1` to `10`) and `EMAIL_SEND_BACKOFF_MS` (default `2000`, at most
   `60000`) set the attempts of each email job and the delay before its first retry, which doubles for each retry after
   it; upstream hard-codes both. The defaults are upstream's values. At the maximums, an email's retries span about 8.5
@@ -371,7 +362,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/.env.example`
   - `.env.self-host.example`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
-  - `apps/wiki/content/docs/guides/data-retention.mdx`
+  - `apps/wiki/content/docs/(docs)/data-retention.mdx`
   - `docker-compose.yml`
 - **What:** `EMAIL_BODY_RETENTION_DAYS` (default `90`, upstream's fixed value) sets how many days a sent email keeps its
   rendered HTML body before the worker's daily cleanup clears it; `0` keeps every body, and the maximum is `36500`. Anything
@@ -404,7 +395,6 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/app/constants.ts`
   - `apps/api/src/controllers/Config.ts`
   - `apps/api/src/app/__tests__/sourceCodeUrl.test.ts`
-  - `apps/web/src/lib/hooks/useConfig.ts`
   - `apps/web/src/components/DashboardLayout.tsx`
   - `apps/web/src/components/list-management/ListManagement.tsx`
   - `packages/shared/src/i18n/locales/bg.json`
@@ -428,6 +418,12 @@ It skips HTML comments and fenced code blocks.
   - `.env.self-host.example`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
   - `docker-compose.yml`
+  - `packages/shared/src/i18n/locales/ar.json`
+  - `packages/shared/src/i18n/locales/et.json`
+  - `packages/shared/src/i18n/locales/lt.json`
+  - `packages/shared/src/i18n/locales/lv.json`
+  - `packages/shared/src/i18n/locales/tr.json`
+  - `packages/types/src/api/config.ts`
 - **What:** `SOURCE_CODE_URL` names where the source code of the deployment is published. When it is set, `GET /config`
   returns it (`features.sourceCode.url`), the dashboard navigation links to it, and the unsubscribe, subscribe and
   manage pages add a link after the provider attribution, labelled in each of their languages
@@ -450,7 +446,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/middleware/__tests__/requestLogger.test.ts`
   - `apps/wiki/openapi.json`
   - `apps/wiki/content/docs/api-reference/meta.json`
-  - `apps/wiki/content/docs/api-reference/overview.mdx`
+  - `apps/wiki/content/docs/api-reference/endpoints.mdx`
 - **What:** `GET /v1/emails/:id` (secret key) returns an email's status, error, SES message ID, source, the time of
   each delivery event (and `scheduledFor`, since 0.18) and its open and click counts, but none of its content. Another project's email answers `404`,
   like one that does not exist. Since callers poll the endpoint, the request log records only its failed requests.
@@ -537,7 +533,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/utils/__tests__/uuid.test.ts`
   - `apps/api/src/controllers/__tests__/Actions.send.idempotency.test.ts`
   - `apps/wiki/openapi.json`
-  - `apps/wiki/content/docs/guides/idempotency.mdx`
+  - `apps/wiki/content/docs/(docs)/idempotency.mdx`
 - **What:** builds on D16. With an `Idempotency-Key`, `POST /v1/send` creates each recipient's email under an ID
   derived from the key's claim, the recipient's address and how often that address came earlier in the request (a
   version 5 UUID), so a retry finds the emails an earlier request created, however it orders the recipients.
@@ -581,11 +577,11 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/services/TransactionalSendService.ts`
   - `apps/api/src/services/EmailHeaderService.ts`
   - `apps/api/src/jobs/email-processor.ts`
-  - `apps/smtp/src/server.ts`
+  - `apps/smtp/src/message.ts`
   - `apps/api/src/controllers/__tests__/Actions.send.test.ts`
   - `apps/api/src/jobs/__tests__/process-email-job.test.ts`
   - `apps/wiki/openapi.json`
-  - `apps/wiki/content/docs/guides/template-language.mdx`
+  - `apps/wiki/content/docs/(docs)/template-language.mdx`
 - **What:**
   - `"templating": false` on `/v1/send` sends the subject and body exactly as given. The API skips its Liquid pass
     and marks the email with the internal header `X-Plunk-Templating: off`, on which the worker skips its own. Combined
@@ -616,7 +612,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/controllers/__tests__/Actions.send.test.ts`
   - `apps/api/src/controllers/__tests__/Actions.send.idempotency.test.ts`
   - `apps/wiki/openapi.json`
-  - `apps/wiki/content/docs/concepts/transactional-emails.mdx`
+  - `apps/wiki/content/docs/(docs)/transactional-emails.mdx`
 - **What:** `"priority": "high" | "normal" | "low"` on `/v1/send` sets the email's BullMQ priority to `1`, `5` or `10`,
   the places transactional, workflow and campaign emails take by default; without it the email is queued as upstream
   queues it (`1`). A priority the sender chose is stored in the internal `X-Plunk-Priority` header (D18), so an email
@@ -642,9 +638,9 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/middleware/rateLimit.ts`
   - `apps/wiki/openapi.json`
   - `apps/wiki/content/docs/api-reference/meta.json`
-  - `apps/wiki/content/docs/api-reference/overview.mdx`
-  - `apps/wiki/content/docs/guides/idempotency.mdx`
-  - `apps/wiki/content/docs/concepts/transactional-emails.mdx`
+  - `apps/wiki/content/docs/api-reference/endpoints.mdx`
+  - `apps/wiki/content/docs/(docs)/idempotency.mdx`
+  - `apps/wiki/content/docs/(docs)/transactional-emails.mdx`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
   - `apps/api/.env.example`
   - `.env.self-host.example`
@@ -690,6 +686,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/.env.example`
   - `.env.self-host.example`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
+  - `apps/api/src/jobs/job.ts`
 - **What:** builds on D04, D07 and D10.
   - A run that cannot record a message SES accepted (the database fails the `SENT` write and its retry, or the email
     cannot be loaded) moves its job back to delayed with `moveToDelayed` instead of failing an attempt: the next run
@@ -725,6 +722,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/controllers/Webhooks.ts`
   - `apps/api/src/controllers/__tests__/Webhooks.sns.test.ts`
   - `apps/wiki/content/docs/self-hosting/email-setup.mdx`
+  - `apps/api/src/services/SesEventService.ts`
 - **What:** builds on D22. SNS delivers an event again after a 5xx, never after a 404, and the SES event webhook
   answered every error with `200`.
   - An event whose message ID matches no email is answered with `503` instead of `404` for an hour after SES accepted
@@ -751,7 +749,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/jobs/email-processor.ts`
   - `apps/api/src/jobs/__tests__/process-email-job.test.ts`
   - `apps/api/src/jobs/__tests__/email-processor.test.ts`
-  - `apps/wiki/content/docs/guides/webhooks.mdx`
+  - `apps/wiki/content/docs/(docs)/webhook-events.mdx`
 - **What:** builds on D07 and D22.
   - The worker tracks `email.failed` for an email it gives up on, from `markTerminalFailure` and only when that write
     records the failure, so it fires once per email. The event carries the base fields of the other email events,
@@ -800,13 +798,15 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/__tests__/integration/delivery.test.ts`
   - `apps/api/src/services/__tests__/delivery.fork.test.ts`
   - `apps/api/src/services/keys.ts`
-  - `packages/types/src/jobs/email.ts`
   - `apps/api/.env.example`
   - `.env.self-host.example`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
-  - `apps/wiki/content/docs/guides/idempotency.mdx`
-  - `apps/wiki/content/docs/guides/webhooks.mdx`
+  - `apps/wiki/content/docs/(docs)/idempotency.mdx`
+  - `apps/wiki/content/docs/(docs)/webhook-events.mdx`
   - `docker-compose.yml`
+  - `apps/api/src/jobs/job.ts`
+  - `apps/api/src/jobs/jobData.ts`
+  - `apps/api/src/jobs/queues.ts`
 - **What:** builds on D19, D22 and D24.
   - Every five minutes, a repeatable job on its own queue (`email-stall-sweep`) settles the emails left `PENDING` or
     `SENDING` for 15 minutes or more (by `updatedAt`) without a job to send them or record their outcome: a job lost
@@ -845,7 +845,7 @@ It skips HTML comments and fenced code blocks.
 - **Scheduled emails (0.18):** upstream's scheduled-email sweep handles emails still `SCHEDULED`; this sweep only
   sees them once their job made them `PENDING`. The age limit counts from the time a scheduled email was due
   (`scheduledFor`), not from its creation, which can be 30 days earlier. Every email job keeps the id `email-<id>`,
-  under which this sweep, D22 and D09 find it: upstream queues a scheduled email again under `email-sweep-<id>` and a
+  under which this sweep and D22 find it: upstream queues a scheduled email again under `email-sweep-<id>` and a
   rescheduled one under `email-<id>-<time>`; the fork replaces a finished or waiting job under `email-<id>` instead,
   and only a job a worker holds right now leaves the new time to a job of its own.
 - **Known issue:** a reschedule that finds the email's job running right then (its time came as it was moved) leaves
@@ -870,7 +870,7 @@ It skips HTML comments and fenced code blocks.
   - `packages/shared/src/__tests__/template.renderBudget.test.ts`
   - `apps/api/src/services/TransactionalSendService.ts`
   - `apps/api/src/controllers/__tests__/Actions.send.test.ts`
-  - `apps/wiki/content/docs/guides/template-language.mdx`
+  - `apps/wiki/content/docs/(docs)/template-language.mdx`
 - **What:** builds on D16 and D20. Since upstream's `f3cd82c`, the API renders the subject and body of every email of
   `/v1/send` with Liquid while the request waits, with the worker's budget of 1 s per template, and parses them again
   for each recipient: a template that exhausts the budget costs it once per recipient when it is longer than the
@@ -908,8 +908,8 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/jobs/email-processor.ts`
   - `apps/api/src/services/__tests__/renderOnce.test.ts`
   - `apps/api/src/controllers/__tests__/Actions.send.test.ts`
-  - `apps/wiki/content/docs/guides/template-language.mdx`
-  - `apps/wiki/content/docs/guides/unsubscribe-pages.mdx`
+  - `apps/wiki/content/docs/(docs)/template-language.mdx`
+  - `apps/wiki/content/docs/(docs)/unsubscribe-pages.mdx`
 - **What:** builds on D18 and D27. Upstream renders the subject and body of a campaign, workflow or `/v1/send` email
   when it queues it, then the worker renders the stored result again, so a value the first pass inserted (a contact's
   name, an event's data, a `/v1/track` field anyone can set) is read as template code by the second.
@@ -955,7 +955,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/controllers/__tests__/Actions.sendBatch.test.ts`
   - `apps/web/src/pages/settings/index.tsx`
   - `apps/web/src/components/EmailEditor/EmailEditor.tsx`
-  - `apps/wiki/content/docs/guides/template-language.mdx`
+  - `apps/wiki/content/docs/(docs)/template-language.mdx`
 - **What:** a project setting, **Escape HTML in variables** (`Project.escapeVariables`, column `fork_escape_variables`, default `false`, editable through
   `PATCH /users/@me/projects/:id` and the settings page). When it is on, every output of an email body is HTML-escaped
   (`compileTemplate(source, {escapeHtml: true})`, Liquid's `outputEscape` hook; array items are escaped one by one, the
@@ -982,8 +982,8 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/middleware/__tests__/rateLimit.test.ts`
   - `apps/api/src/services/__tests__/ContactService.upsertMany.test.ts`
   - `apps/wiki/openapi.json`
-  - `apps/wiki/content/docs/concepts/contacts.mdx`
-  - `apps/wiki/content/docs/api-reference/overview.mdx`
+  - `apps/wiki/content/docs/(docs)/contacts.mdx`
+  - `apps/wiki/content/docs/api-reference/endpoints.mdx`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
 - **What:**
   - `POST /contacts/batch` upserts up to 100 contacts (`ContactService.upsertMany`), each by the rules of
@@ -1018,7 +1018,6 @@ It skips HTML comments and fenced code blocks.
 - **Kind:** feature
 - **Upstream:** not proposed
 - **Files:**
-  - `packages/types/src/segments/index.ts`
   - `packages/shared/src/schemas/index.ts`
   - `packages/shared/src/operators.ts`
   - `apps/api/src/services/SegmentService.ts`
@@ -1028,13 +1027,16 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/controllers/Contacts.ts`
   - `apps/api/src/services/__tests__/SegmentService.arrayOperators.test.ts`
   - `apps/mcp/src/schemas.ts`
-  - `apps/web/src/components/SegmentFilterBuilder.tsx`
-  - `apps/web/src/components/SegmentRuleSummary.tsx`
   - `apps/web/src/components/EmailEditor/VariableMention.ts`
   - `apps/wiki/openapi.json`
-  - `apps/wiki/content/docs/guides/segment-filters.mdx`
-  - `apps/wiki/content/docs/guides/custom-fields.mdx`
-  - `apps/wiki/content/docs/concepts/contacts.mdx`
+  - `apps/wiki/content/docs/(docs)/segment-filters.mdx`
+  - `apps/wiki/content/docs/(docs)/custom-fields.mdx`
+  - `apps/wiki/content/docs/(docs)/contacts.mdx`
+  - `apps/web/src/components/segments/SegmentFilterBuilder.tsx`
+  - `apps/web/src/components/segments/SegmentRuleSummary.tsx`
+  - `apps/web/src/components/workflows/steps/ConditionStepDialog.tsx`
+  - `apps/web/src/lib/__tests__/forkForms.test.ts`
+  - `apps/web/src/lib/conditionOperators.ts`
 - **What:** segment filters (and so campaign audiences) on a `data.<key>` that holds an array.
   - `includesAny`, `includesAll` and `includesNone` take a list of 1 to 100 JSON scalars (a single value counts as a
     list of one; a list with any other item is refused, not trimmed) and compile to Prisma's `array_contains`
@@ -1064,7 +1066,6 @@ It skips HTML comments and fenced code blocks.
   - `packages/db/prisma/schema.prisma`
   - `packages/db/prisma/migrations/20261014232707_fork_topics/`
   - `packages/shared/src/schemas/index.ts`
-  - `packages/types/src/api/campaign.ts`
   - `apps/api/src/app.ts`
   - `apps/api/src/controllers/Topics.ts`
   - `apps/api/src/controllers/Campaigns.ts`
@@ -1080,8 +1081,6 @@ It skips HTML comments and fenced code blocks.
   - `apps/web/src/components/TopicsSettings.tsx`
   - `apps/web/src/components/CampaignTopicSelect.tsx`
   - `apps/web/src/components/ContactTopics.tsx`
-  - `apps/web/src/components/SegmentFilterBuilder.tsx`
-  - `apps/web/src/components/SegmentRuleSummary.tsx`
   - `apps/web/src/pages/segments/index.tsx`
   - `apps/web/src/pages/settings/index.tsx`
   - `apps/web/src/pages/campaigns/create.tsx`
@@ -1092,10 +1091,17 @@ It skips HTML comments and fenced code blocks.
   - `apps/wiki/.gitignore`
   - `apps/wiki/openapi.json`
   - `apps/wiki/content/docs/api-reference/meta.json`
-  - `apps/wiki/content/docs/concepts/meta.json`
-  - `apps/wiki/content/docs/concepts/topics.mdx`
-  - `apps/wiki/content/docs/concepts/campaigns.mdx`
-  - `apps/wiki/content/docs/guides/segment-filters.mdx`
+  - `apps/wiki/content/docs/(docs)/meta.json`
+  - `apps/wiki/content/docs/(docs)/topics.mdx`
+  - `apps/wiki/content/docs/(docs)/campaigns.mdx`
+  - `apps/wiki/content/docs/(docs)/segment-filters.mdx`
+  - `apps/web/src/components/campaigns/CampaignAudienceFields.tsx`
+  - `apps/web/src/components/campaigns/CampaignDraft.tsx`
+  - `apps/web/src/components/campaigns/CampaignReport.tsx`
+  - `apps/web/src/components/settings/ProjectSettings.tsx`
+  - `apps/web/src/lib/__tests__/forkForms.test.ts`
+  - `apps/web/src/lib/campaignForm.ts`
+  - `apps/web/src/lib/campaignSource.ts`
 - **What:** a project setting, **Topics** (`Project.topicsEnabled`, column `fork_topics_enabled`, default `false`),
   under which every campaign is sent for one topic and contacts subscribe to topics one by one.
   - **Model:** `Topic` (`fork_topics`: `slug` unique per project, `name`, `description`, `basis` `OPT_OUT` or
@@ -1183,7 +1189,6 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/jobs/__tests__/email-processor.unsubscribeUrl.test.ts`
   - `apps/api/src/controllers/__tests__/Unsubscribe.test.ts`
   - `apps/web/src/components/list-management/ListManagement.tsx`
-  - `apps/web/src/lib/snooze.ts`
   - `apps/web/src/pages/unsubscribe/[id].tsx`
   - `apps/web/src/pages/manage/[id].tsx`
   - `apps/web/src/pages/settings/index.tsx`
@@ -1191,10 +1196,12 @@ It skips HTML comments and fenced code blocks.
   - `apps/web/src/components/CampaignTopicSelect.tsx`
   - `apps/wiki/openapi.json`
   - `apps/wiki/content/docs/api-reference/meta.json`
-  - `apps/wiki/content/docs/guides/unsubscribe-pages.mdx`
-  - `apps/wiki/content/docs/concepts/topics.mdx`
-  - `apps/wiki/content/docs/concepts/campaigns.mdx`
-  - `apps/wiki/content/docs/guides/webhooks.mdx`
+  - `apps/wiki/content/docs/(docs)/unsubscribe-pages.mdx`
+  - `apps/wiki/content/docs/(docs)/topics.mdx`
+  - `apps/wiki/content/docs/(docs)/campaigns.mdx`
+  - `apps/wiki/content/docs/(docs)/webhook-events.mdx`
+  - `apps/web/src/components/settings/ProjectSettings.tsx`
+  - `packages/types/src/api/contact.ts`
 - **What:**
   - **Topic unsubscribes (D32 projects):** an unsubscribe from an email of a campaign with a topic drops that topic
     only. Plunk's one-click `POST /unsubscribe/:id?e=` sets the contact's state for the topic to unsubscribed; the
@@ -1249,7 +1256,7 @@ It skips HTML comments and fenced code blocks.
 - **Upstream:** not proposed
 - **Files:**
   - `apps/api/package.json`
-  - `yarn.lock`
+  - `pnpm-lock.yaml`
   - `apps/api/src/app.ts`
   - `apps/api/src/controllers/Campaigns.ts`
   - `apps/api/src/controllers/Layouts.ts`
@@ -1272,27 +1279,29 @@ It skips HTML comments and fenced code blocks.
   - `apps/web/src/components/EmailEditor/Toolbar.tsx`
   - `apps/web/src/components/LayoutSelect.tsx`
   - `apps/web/src/components/LayoutsSettings.tsx`
-  - `apps/web/src/lib/emailStyles.ts`
-  - `apps/web/src/lib/__tests__/emailStyles.test.ts`
   - `apps/web/src/lib/hooks/useLayouts.ts`
   - `apps/web/src/pages/campaigns/[id].tsx`
   - `apps/web/src/pages/campaigns/create.tsx`
   - `apps/web/src/pages/settings/index.tsx`
   - `apps/web/src/pages/templates/[id].tsx`
-  - `apps/web/src/pages/templates/create.tsx`
   - `apps/wiki/.gitignore`
   - `apps/wiki/openapi.json`
   - `apps/wiki/content/docs/api-reference/meta.json`
-  - `apps/wiki/content/docs/concepts/meta.json`
-  - `apps/wiki/content/docs/concepts/layouts.mdx`
+  - `apps/wiki/content/docs/(docs)/meta.json`
+  - `apps/wiki/content/docs/(docs)/layouts.mdx`
   - `packages/db/prisma/schema.prisma`
   - `packages/db/prisma/migrations/20261015120000_fork_layouts/`
   - `packages/shared/src/index.ts`
   - `packages/shared/src/layout.ts`
   - `packages/shared/src/schemas/index.ts`
   - `packages/shared/src/__tests__/layout.test.ts`
-  - `packages/types/src/api/campaign.ts`
-  - `apps/wiki/content/docs/concepts/templates.mdx`
+  - `apps/wiki/content/docs/(docs)/templates.mdx`
+  - `apps/web/src/components/EmailEditor/EmailPreview.tsx`
+  - `apps/web/src/components/EmailFormFields.tsx`
+  - `apps/web/src/lib/__tests__/forkForms.test.ts`
+  - `apps/web/src/lib/emailForm.ts`
+  - `packages/shared/src/__tests__/email-html.test.ts`
+  - `packages/shared/src/email-html.ts`
 - **What:**
   - **Layouts:** `Layout` (`fork_layouts`: `slug` unique per project, `name`, `html` (up to 100,000 characters) with
     exactly one `{{ content }}` slot and valid Liquid, `css` (up to 50,000, as it is inlined into every email),
@@ -1337,10 +1346,10 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/controllers/Campaigns.ts`
   - `apps/api/src/services/__tests__/testSends.test.ts`
   - `apps/api/src/services/__tests__/testSends.parity.test.ts`
-  - `apps/wiki/content/docs/api-reference/overview.mdx`
+  - `apps/wiki/content/docs/api-reference/endpoints.mdx`
   - `packages/shared/src/schemas/index.ts`
   - `apps/web/src/pages/campaigns/[id].tsx`
-  - `apps/wiki/content/docs/concepts/campaigns.mdx`
+  - `apps/wiki/content/docs/(docs)/campaigns.mdx`
 - **What:** `POST /campaigns/:id/test` (still to project members only, `[TEST]` subject, tracking off) renders the
   email as it would really go out, where upstream sent the raw body: the subject and body rendered as a contact
   (`contactId`, of the project; by default the member's own contact, else sample data with their address), the body
@@ -1368,8 +1377,6 @@ It skips HTML comments and fenced code blocks.
   - `packages/shared/src/pacing.ts`
   - `packages/shared/src/index.ts`
   - `packages/shared/src/schemas/index.ts`
-  - `packages/types/src/api/campaign.ts`
-  - `packages/types/src/jobs/campaign.ts`
   - `apps/api/src/app/constants.ts`
   - `apps/api/src/services/CampaignService.ts`
   - `apps/api/src/services/QueueService.ts`
@@ -1383,8 +1390,14 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/.env.example`
   - `.env.self-host.example`
   - `apps/wiki/openapi.json`
-  - `apps/wiki/content/docs/concepts/campaigns.mdx`
+  - `apps/wiki/content/docs/(docs)/campaigns.mdx`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
+  - `apps/api/src/jobs/jobData.ts`
+  - `apps/web/src/components/campaigns/CampaignDraft.tsx`
+  - `apps/web/src/components/campaigns/CampaignReport.tsx`
+  - `apps/web/src/components/campaigns/SendCampaignDialogs.tsx`
+  - `apps/web/src/lib/__tests__/forkForms.test.ts`
+  - `apps/web/src/lib/campaignForm.ts`
 - **What:**
   - **Pacing:** a campaign may cap its recipients per hour (`Campaign.sendsPerHour`, column `fork_sends_per_hour`,
     nullable; `sendsPerHour` on create and update, 1 to 1,000,000). A paced campaign's batches take a twelfth of the
@@ -1416,19 +1429,19 @@ It skips HTML comments and fenced code blocks.
 
 - **Since:** 2026-10-15
 - **Kind:** feature
-- **Upstream:** not proposed
+- **Upstream:** 0.20 added resource grants and domain limits. Neither grants the draft-only or sync-only contract.
 - **Files:**
   - `packages/db/prisma/schema.prisma`
   - `packages/db/prisma/migrations/20261015200000_fork_scoped_api_keys/`
   - `packages/shared/src/apiKeys.ts`
   - `packages/shared/src/index.ts`
   - `packages/shared/src/schemas/index.ts`
-  - `packages/types/src/auth/index.ts`
+  - `apps/api/src/middleware/authContext.ts`
   - `apps/api/src/app.ts`
   - `apps/api/src/middleware/auth.ts`
   - `apps/api/src/middleware/__tests__/scopedApiKeys.test.ts`
   - `apps/api/src/middleware/__tests__/scopedApiKeys.routes.test.ts`
-  - `apps/api/src/services/ApiKeyService.ts`
+  - `apps/api/src/services/ScopedApiKeyService.ts`
   - `apps/api/src/services/ApiKeyScopes.ts`
   - `apps/api/src/controllers/ApiKeys.ts`
   - `apps/api/src/utils/keyAttribution.ts`
@@ -1445,10 +1458,14 @@ It skips HTML comments and fenced code blocks.
   - `apps/web/src/pages/campaigns/[id].tsx`
   - `apps/web/src/pages/templates/[id].tsx`
   - `apps/web/src/pages/segments/[id].tsx`
-  - `apps/wiki/content/docs/guides/api-keys.mdx`
-  - `apps/wiki/content/docs/api-reference/overview.mdx`
+  - `apps/wiki/content/docs/(docs)/api-keys.mdx`
+  - `apps/wiki/content/docs/api-reference/endpoints.mdx`
+  - `apps/api/src/middleware/permissions.ts`
+  - `apps/api/src/services/MfaService.ts`
+  - `apps/web/src/components/StepUp.tsx`
+  - `apps/web/src/components/settings/ProjectSettings.tsx`
 - **What:**
-  - **Keys:** a project can have scoped keys besides its own two (`ApiKey`, table `fork_api_keys`): a name, scopes,
+  - **Keys:** a project can have scoped keys besides its own two (`ScopedApiKey`, table `fork_api_keys`): a name, scopes,
     the secret's first characters, and its SHA-256 hash. The secret (`sk_scoped_` and 48 hex characters) is shown
     once. A scoped key authenticates wherever the secret key does (`requireAuth`, `requireSecretKey`); its prefix tells
     it from a project's own key without a second lookup. `lastUsedAt` is written at most once a minute. Revoking sets
@@ -1488,6 +1505,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/web/src/components/DashboardLayout.tsx`
   - `apps/web/src/pages/account/index.tsx`
   - `apps/web/src/pages/settings/index.tsx`
+  - `apps/web/src/components/settings/ProjectSettings.tsx`
 - **What:** a project can have an avatar (`Project.avatarUrl`, column `fork_avatar_url`, nullable): an absolute
   http(s) image URL with a host, of up to 2,048 characters, stored normalized, set on the project update
   (`PATCH /users/@me/projects/:id`, `avatarUrl`; empty or `null` removes it). A URL on the API's host is refused
@@ -1504,14 +1522,14 @@ It skips HTML comments and fenced code blocks.
 
 - **Since:** 2026-10-15
 - **Kind:** feature
-- **Upstream:** not proposed
+- **Upstream:** 0.19 added password TOTP with different encryption and recovery hashes. It lacks fork passkeys and OAuth challenges.
 - **Files:**
   - `packages/db/prisma/schema.prisma`
   - `packages/db/prisma/migrations/20261015233000_fork_two_factor/`
   - `packages/shared/src/schemas/index.ts`
   - `apps/api/package.json`
   - `apps/web/package.json`
-  - `yarn.lock`
+  - `pnpm-lock.yaml`
   - `apps/api/src/app.ts`
   - `apps/api/src/app/constants.ts`
   - `apps/api/src/services/Totp.ts`
@@ -1524,8 +1542,6 @@ It skips HTML comments and fenced code blocks.
   - `packages/email/src/emails/index.ts`
   - `apps/api/src/controllers/TwoFactor.ts`
   - `apps/api/src/controllers/Auth.ts`
-  - `apps/api/src/controllers/Oauth/Github.ts`
-  - `apps/api/src/controllers/Oauth/Google.ts`
   - `apps/api/src/services/__tests__/totp.test.ts`
   - `apps/api/src/services/__tests__/softAuthenticator.ts`
   - `apps/api/src/controllers/__tests__/TwoFactor.test.ts`
@@ -1536,11 +1552,17 @@ It skips HTML comments and fenced code blocks.
   - `apps/web/src/pages/auth/two-factor.tsx`
   - `apps/web/src/pages/account/index.tsx`
   - `apps/web/src/pages/_app.tsx`
-  - `apps/wiki/content/docs/guides/two-factor-authentication.mdx`
-  - `apps/wiki/content/docs/guides/meta.json`
+  - `apps/wiki/content/docs/(docs)/two-factor-authentication.mdx`
+  - `apps/wiki/content/docs/(docs)/meta.json`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
   - `apps/api/.env.example`
   - `.env.self-host.example`
+  - `apps/api/src/controllers/Oauth/flow.ts`
+  - `apps/api/src/controllers/__tests__/Oauth.github.test.ts`
+  - `apps/api/src/services/MfaService.ts`
+  - `apps/api/src/services/UserService.ts`
+  - `apps/web/src/components/StepUp.tsx`
+  - `apps/web/src/components/account/TwoFactorRows.tsx`
 - **What:**
   - **Factors:** a user can turn on an authenticator app (TOTP, RFC 6238: SHA-1, six digits, 30 seconds, one step
     of drift either way; `Totp.ts`, no dependency) and add passkeys (WebAuthn through `@simplewebauthn/server` and
@@ -1581,11 +1603,11 @@ It skips HTML comments and fenced code blocks.
 - **Kind:** docs
 - **Upstream:** not proposed (candidates)
 - **Files:**
-  - `apps/wiki/content/docs/api-reference/overview.mdx`
+  - `apps/wiki/content/docs/api-reference/endpoints.mdx`
   - `apps/wiki/content/docs/api-reference/errors.mdx`
-  - `apps/wiki/content/docs/concepts/contacts.mdx`
-  - `apps/wiki/content/docs/concepts/topics.mdx`
-  - `apps/wiki/content/docs/guides/webhooks.mdx`
+  - `apps/wiki/content/docs/(docs)/contacts.mdx`
+  - `apps/wiki/content/docs/(docs)/topics.mdx`
+  - `apps/wiki/content/docs/(docs)/webhook-events.mdx`
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
   - `apps/api/.env.example`
   - `.env.self-host.example`
@@ -1783,6 +1805,20 @@ behind: mark it rolled back first, from either image's migrations folder,
 
 ## Rollback notes
 
+- **Upgrade from 0.18:** Use PostgreSQL 13 or later. Check for duplicate domains grouped by project and
+  `lower(btrim(domain))`. Resolve collisions before migration. Keep the exact encryption key and JWT secret.
+  Back up PostgreSQL, verify a restore and drain sends before switching versions. Stop old writers during
+  migration. Check that each former project secret has a full-access LEGACY hash and that existing scoped
+  keys, passkeys, authenticator secrets and recovery codes remain present. Never print credential material.
+- **No image-only rollback to 0.18.** The upstream migration drops `projects.secret` after copying its hash.
+  A hash cannot restore the old column. Prefer a forward fix. Returning to 0.18 requires the pre-upgrade
+  database and coordination of writes and queued jobs since the backup. Get approval before restoring data.
+- **D37 and D39:** The two key systems use separate tables. A scoped key passes the fork route checks
+  before any resource guard. Standard keys need the matching grants even on fork routes. Scope changes
+  require step-up. Enrollment uses one factor system per account. Existing fork factors keep their own
+  challenge, recovery and step-up checks. `TWO_FACTOR_ENABLED` controls upstream enrollment.
+  Switching to upstream while fork factors exist would bypass them. Migrate those accounts first.
+
 - **Upstream 0.18 (scheduled sends):** a fork release older than the 0.18 sync (`0.17.0-fork.1` and before) cannot
   read an email `SCHEDULED` or `CANCELLED`, values the 0.18 migration adds to `EmailStatus`: Prisma fails on the row.
   Roll back to such a release only while no email has either status.
@@ -1825,8 +1861,6 @@ behind: mark it rolled back first, from either image's migrations folder,
 - **D36:** an upstream image ignores `campaigns.fork_sends_per_hour`: paced campaigns send their remaining batches in
   full and at once (a batch already queued with a delay still waits for it), and campaign emails go back to
   priority 10. Batches already queued keep their send token in data and id, which upstream ignores.
-- **D37:** an upstream image does not know scoped keys: their requests answer `401`, and the project's own secret key
-  is the only one. The `fork_api_keys` table and the attribution columns stay unread.
+- **D37:** Upstream rejects `sk_scoped_` keys. Retain the fork until callers move to compatible credentials.
 - **D38:** an upstream image ignores `projects.fork_avatar_url` and shows the projects' initials again.
-- **D39:** an upstream image ignores the second factors: users sign in with their password or provider alone, and
-  passkeys can't sign in. The `fork_*` columns and tables stay, and a fork image deployed again uses them as they were.
+- **D39:** Upstream cannot read fork passkeys, TOTP secrets or recovery codes. See the migration warning above.

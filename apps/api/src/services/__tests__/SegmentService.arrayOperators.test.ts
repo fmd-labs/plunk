@@ -1,4 +1,4 @@
-import type {SegmentFilter} from '@plunk/types';
+import type {SegmentFilter} from '@plunk/shared';
 import {beforeEach, describe, expect, it} from 'vitest';
 
 import {factories} from '../../../../../test/helpers';

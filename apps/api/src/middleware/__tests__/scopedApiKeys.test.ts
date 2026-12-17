@@ -1,10 +1,11 @@
 import {CampaignStatus, TemplateType} from '@plunk/db';
+import {createHash} from 'node:crypto';
 import type {ApiKeyScope} from '@plunk/shared';
 import type {NextFunction, Request, Response} from 'express';
 import {beforeEach, describe, expect, it} from 'vitest';
 
 import {factories, getPrismaClient} from '../../../../../test/helpers';
-import {ApiKeyService} from '../../services/ApiKeyService.js';
+import {ScopedApiKeyService} from '../../services/ScopedApiKeyService.js';
 import {CampaignService} from '../../services/CampaignService.js';
 import {LayoutService} from '../../services/LayoutService.js';
 import {requireAuth, requireSecretKey} from '../auth.js';
@@ -50,26 +51,47 @@ describe('scoped API keys', () => {
   });
 
   const keyWith = async (...scopes: ApiKeyScope[]) =>
-    (await ApiKeyService.create(projectId, {name: 'agent', scopes})).secret;
+    (await ScopedApiKeyService.create(projectId, {name: 'agent', scopes})).secret;
 
   const status = async (route: string, key: string, options?: Parameters<typeof request>[2]) =>
     (await run(requireAuth, request(route, key, options))).error?.code ?? 200;
 
+  it('keeps existing fork hashes scoped and independent of migrated project keys', async () => {
+    const secret = 'sk_scoped_' + '123abc'.repeat(8);
+    await prisma.scopedApiKey.create({
+      data: {
+        projectId,
+        name: 'Existing key',
+        scopes: ['sync'],
+        prefix: secret.slice(0, 16),
+        secretHash: createHash('sha256').update(secret).digest('hex'),
+      },
+    });
+    expect(await status('POST /contacts/batch', secret)).toBe(200);
+    expect(await status('POST /v1/send', secret)).toBe(403);
+    expect(await status('POST /v1/send', projectKey)).toBe(200);
+    expect(await status('GET /projects/:id/api-keys', secret)).toBe(403);
+    await prisma.project.update({where: {id: projectId}, data: {disabled: true}});
+    expect(await status('POST /contacts/batch', secret)).toBe(403);
+  });
+
   it('shows the secret once, keeps only its hash, and refuses it once revoked', async () => {
-    const {key, secret} = await ApiKeyService.create(projectId, {name: 'agent', scopes: ['draft']});
+    const {key, secret} = await ScopedApiKeyService.create(projectId, {name: 'agent', scopes: ['draft']});
 
     expect(secret).toMatch(/^sk_scoped_[0-9a-f]{48}$/);
     expect(key.prefix).toBe(secret.slice(0, 16));
     expect(key).not.toHaveProperty('secretHash');
-    const stored = await prisma.apiKey.findUniqueOrThrow({where: {id: key.id}});
+    const stored = await prisma.scopedApiKey.findUniqueOrThrow({where: {id: key.id}});
     expect(stored.secretHash).not.toContain(secret.slice(10));
 
     const {auth} = await run(requireAuth, request('GET /campaigns', secret));
-    expect(auth).toEqual({type: 'apiKey', projectId, apiKeyId: key.id, scopes: ['draft']});
+    expect(auth).toEqual({type: 'apiKey', projectId, scopedApiKeyId: key.id, scopes: ['draft']});
 
-    await ApiKeyService.revoke(projectId, key.id);
+    await ScopedApiKeyService.revoke(projectId, key.id);
     expect(await status('GET /campaigns', secret)).toBe(401);
-    expect(await ApiKeyService.list(projectId)).toEqual([expect.objectContaining({id: key.id, revokedAt: expect.any(Date)})]);
+    expect(await ScopedApiKeyService.list(projectId)).toEqual([
+      expect.objectContaining({id: key.id, revokedAt: expect.any(Date)}),
+    ]);
   });
 
   it('refuses every route its scopes do not list, where the project key goes anywhere', async () => {
@@ -107,9 +129,9 @@ describe('scoped API keys', () => {
     expect(await status('POST /campaigns/:id/duplicate', draft, params(transactional.id))).toBe(403);
     expect(await status('POST /campaigns/:id/test', draft, params(campaign.id))).toBe(200);
     // Rendered as another contact, a test would carry that contact's data to whoever wrote the draft.
-    expect(await status('POST /campaigns/:id/test', draft, {...params(campaign.id), body: {contactId: campaign.id}})).toBe(
-      403,
-    );
+    expect(
+      await status('POST /campaigns/:id/test', draft, {...params(campaign.id), body: {contactId: campaign.id}}),
+    ).toBe(403);
     for (const route of ['POST /campaigns/:id/send', 'POST /campaigns/:id/cancel']) {
       expect(await status(route, draft, params(campaign.id))).toBe(403);
     }
@@ -118,7 +140,7 @@ describe('scoped API keys', () => {
   it('changes nothing that sends without a person', async () => {
     const draft = await keyWith('draft');
     const both = await keyWith('draft', 'sync');
-    const {key} = await ApiKeyService.create(projectId, {name: 'agent', scopes: ['draft']});
+    const {key} = await ScopedApiKeyService.create(projectId, {name: 'agent', scopes: ['draft']});
     const byKey = async (template: {id: string}) =>
       prisma.template.update({where: {id: template.id}, data: {createdByKeyId: key.id}});
 
@@ -140,14 +162,18 @@ describe('scoped API keys', () => {
     const tracked = await factories.createSegment(projectId, {trackMembership: true});
     expect(await status('PATCH /segments/:id', draft, {params: {id: tracked.id}, body: {name: 'Renamed'}})).toBe(403);
     const idle = await factories.createSegment(projectId);
-    expect(await status('PATCH /segments/:id', draft, {params: {id: idle.id}, body: {trackMembership: true}})).toBe(403);
+    expect(await status('PATCH /segments/:id', draft, {params: {id: idle.id}, body: {trackMembership: true}})).toBe(
+      403,
+    );
     const scheduledFor = await factories.createSegment(projectId);
     await prisma.campaign.update({
       where: {id: (await factories.createCampaign({projectId, status: CampaignStatus.SCHEDULED})).id},
       data: {segmentId: scheduledFor.id},
     });
     const named = await factories.createSegment(projectId);
-    await factories.createSegment(projectId, {filters: [{field: `segment.${named.id}`, operator: 'equals', value: true}]});
+    await factories.createSegment(projectId, {
+      filters: [{field: `segment.${named.id}`, operator: 'equals', value: true}],
+    });
     expect(await status('PATCH /segments/:id', draft, {params: {id: idle.id}})).toBe(200);
     expect(await status('PATCH /segments/:id', draft, {params: {id: scheduledFor.id}})).toBe(403);
     expect(await status('DELETE /segments/:id', draft, {params: {id: named.id}})).toBe(403);
@@ -160,14 +186,17 @@ describe('scoped API keys', () => {
     expect(await status('PUT /layouts/:slug', draft, {params: {slug: 'new'}})).toBe(200);
     // New templates and campaigns start in the default layout.
     expect(await status('PUT /layouts/:slug', draft, {params: {slug: 'new'}, body: {isDefault: true}})).toBe(403);
-    await prisma.template.update({where: {id: byPerson.id}, data: {layoutId: (await LayoutService.get(projectId, 'spare')).id}});
+    await prisma.template.update({
+      where: {id: byPerson.id},
+      data: {layoutId: (await LayoutService.get(projectId, 'spare')).id},
+    });
     expect(await status('DELETE /layouts/:slug', draft, {params: {slug: 'spare'}})).toBe(403);
     // A key that also syncs may keep the default layout up to date.
     expect(await status('PUT /layouts/:slug', both, {params: {slug: 'brand'}})).toBe(200);
   });
 
   it('names the key behind a campaign, until a person changes it', async () => {
-    const {key} = await ApiKeyService.create(projectId, {name: 'agent', scopes: ['draft']});
+    const {key} = await ScopedApiKeyService.create(projectId, {name: 'agent', scopes: ['draft']});
     const created = await CampaignService.create(
       projectId,
       {name: 'Drafted', subject: 'Hi', body: '<p>Hi</p>', from: 'news@example.com', audienceType: 'ALL'},
