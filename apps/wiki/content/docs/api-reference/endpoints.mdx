@@ -17,8 +17,8 @@ The `/v1/*` endpoints are designed for use from your applications and accept sim
 | POST   | `/v1/send/batch` | Send up to 100 transactional emails, one recipient each, with a result per email. | `sk_*` |
 | POST   | `/v1/track`  | Track an event for a contact. Auto-creates or upserts the contact. Triggers workflows.       | `pk_*`   |
 | POST   | `/v1/verify` | Validate an email address — format, MX records, disposable domains, typo detection.          | `sk_*`   |
-| GET    | `/v1/emails/{id}` | Get an email's status, delivery event times, and open and click counts. No content.    | `sk_*`   |
-| POST   | `/v1/emails/{id}/unsubscribed` | Report an unsubscribe your own page took for this email (see [Unsubscribe pages](/guides/unsubscribe-pages)). | `sk_*` |
+| GET    | `/v1/emails/:id` | Get an email's status, delivery event times, and open and click counts. No content.    | `sk_*`   |
+| POST   | `/v1/emails/:id/unsubscribed` | Report an unsubscribe your own page took for this email (see [Unsubscribe pages](/unsubscribe-pages)). | `sk_*` |
 
 ### Contacts
 
@@ -31,7 +31,7 @@ The `/v1/*` endpoints are designed for use from your applications and accept sim
 | DELETE | `/contacts/:id`                       | Delete a contact.                                                                            |
 | POST   | `/contacts/batch`                     | Upsert up to 100 contacts in one transaction, each like `POST /contacts`.                    |
 | POST   | `/contacts/lookup`                    | Bulk email-existence check (max 500 emails per call), with the id of each contact found.    |
-| GET    | `/contacts/:id/topics`                | A contact's subscription to each [topic](/concepts/topics).                                 |
+| GET    | `/contacts/:id/topics`                | A contact's subscription to each [topic](/topics).                                 |
 | PUT    | `/contacts/:id/topics`                | Set a contact's explicit state for some topics, by slug.                                     |
 | **Custom fields** |                            |                                                                                              |
 | GET    | `/contacts/fields`                    | List standard and custom fields with inferred types and coverage percentages.                |
@@ -72,7 +72,7 @@ The `/v1/*` endpoints are designed for use from your applications and accept sim
 | POST   | `/campaigns/:id/duplicate`    | Duplicate a campaign — returns the new campaign in `DRAFT`.                                  |
 | POST   | `/campaigns/:id/send`         | Send (or schedule) the campaign. Pass `scheduledFor` for delayed sends.                      |
 | POST   | `/campaigns/:id/cancel`       | Cancel a `SCHEDULED` or `SENDING` campaign. If nothing was sent yet it returns to `DRAFT`.   |
-| POST   | `/campaigns/:id/test`         | Send a rendered test to a project member (`{ email, contactId? }`); see Campaigns.           |
+| POST   | `/campaigns/:id/test`         | Send a rendered test to a project member (`{ email, contactId? }`). V1 keys need `contacts: read` to set `contactId`.           |
 | GET    | `/campaigns/:id/stats`        | Get current send / open / click / bounce counts.                                             |
 | GET    | `/campaigns/:id/recipients` | List the contacts behind a figure, such as those who bounced. |
 | POST   | `/campaigns/:id/archive` | Hide a campaign from the list. |
@@ -83,7 +83,7 @@ The `/v1/*` endpoints are designed for use from your applications and accept sim
 
 | Method | Path                          | Description                                                                                  |
 | ------ | ----------------------------- | -------------------------------------------------------------------------------------------- |
-| GET    | `/topics`                     | List the project's [topics](/concepts/topics).                                               |
+| GET    | `/topics`                     | List the project's [topics](/topics).                                               |
 | PUT    | `/topics/:slug`               | Create the topic with this slug (`201`), or update the fields given (`200`).                 |
 | DELETE | `/topics/:slug`               | Delete a topic. Returns 409 while a scheduled or sending campaign, or a segment, uses it.    |
 
@@ -91,7 +91,7 @@ The `/v1/*` endpoints are designed for use from your applications and accept sim
 
 | Method | Path                          | Description                                                                                  |
 | ------ | ----------------------------- | -------------------------------------------------------------------------------------------- |
-| GET    | `/layouts`                    | List the project's [layouts](/concepts/layouts).                                             |
+| GET    | `/layouts`                    | List the project's [layouts](/layouts).                                             |
 | GET    | `/layouts/:slug`              | Get a layout.                                                                                |
 | PUT    | `/layouts/:slug`              | Create the layout with this slug (`201`), or update the fields given (`200`).                |
 | DELETE | `/layouts/:slug`              | Delete a layout. Returns 409 while a scheduled or sending campaign uses it.                  |

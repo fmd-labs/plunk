@@ -6,7 +6,7 @@ import type {NextFunction, Request, Response} from 'express';
 
 import {HttpException} from '../exceptions/index.js';
 import {requireAuth, requireEmailVerified} from '../middleware/auth.js';
-import {requirePermission} from '../middleware/permissions.js';
+import {assertApiKeyPermission, requirePermission} from '../middleware/permissions.js';
 import {CampaignService} from '../services/CampaignService.js';
 import {DomainService} from '../services/DomainService.js';
 import {parseListSort} from '../utils/listSort.js';
@@ -386,6 +386,10 @@ export class Campaigns {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
     const {email, contactId} = CampaignSchemas.sendTest.parse(req.body);
+
+    if (contactId) {
+      assertApiKeyPermission(res, 'contacts', 'read');
+    }
 
     await CampaignService.sendTest(auth.projectId, id!, email, auth.domainRestriction, contactId);
 

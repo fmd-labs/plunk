@@ -4,9 +4,9 @@ description: Ask for a code from your phone at login, so a leaked password alone
 icon: ShieldCheck
 ---
 
-With two-factor authentication on, logging in to Plunk takes your password and a 6-digit code from an authenticator app on your phone. Someone who learns your password still can't get into your account, your projects or your API keys without that code.
+This guide covers authenticator setup for password accounts. If you already use a passkey or set up an authenticator before the upgrade, see [Fork accounts and passkeys](#fork-accounts-and-passkeys). Your factors and recovery codes still work. You can use one system at a time.
 
-Two-factor authentication is for accounts that log in with an email address and password. If you log in with GitHub or Google, your account is protected by that provider's login: turn on two-factor authentication there.
+Google, GitHub and Authentik sign-ins also support the fork's second factors. Keep two-factor authentication on at the provider, too.
 
 ## Turn it on
 
@@ -97,7 +97,7 @@ If you get one of these emails and didn't make the change, someone has your pass
 
 ## Self-hosting
 
-Two-factor authentication is off by default on a self-hosted instance. Turn it on with two [environment variables](/self-hosting/environment-variables):
+Upstream authenticator enrollment is off by default on a self-hosted instance. This switch does not disable fork factors. Turn it on with two [environment variables](/self-hosting/environment-variables):
 
 | Variable                    | Value                                                         |
 | --------------------------- | ------------------------------------------------------------- |
@@ -106,11 +106,13 @@ Two-factor authentication is off by default on a self-hosted instance. Turn it o
 
 The key encrypts each user's authenticator secret and recovery codes. The API refuses to start if `TWO_FACTOR_ENABLED` is `true` without a valid key. Keep it with your other secrets and never change it once people have set up two-factor authentication: Plunk can no longer read their secrets, and they can't log in.
 
-Setting `TWO_FACTOR_ENABLED` back to `false` stops new set-ups, but anyone who already turned it on is still asked for a code, and can still turn it off from their account settings.
+Setting `TWO_FACTOR_ENABLED` back to `false` stops new upstream enrollments, but anyone who already turned it on is still asked for a code, and can still turn it off from their account settings.
 
 The security emails go out through Plunk's platform email, which needs `PLUNK_API_KEY` and `PLUNK_FROM_ADDRESS`. Without them, the changes still happen, but nobody is emailed.
 
 ## Fork accounts and passkeys
+
+If you enroll a passkey first, you can add a fork authenticator alongside it. If you use the upstream authenticator, you cannot add a passkey while it is active.
 
 ### Second factors
 

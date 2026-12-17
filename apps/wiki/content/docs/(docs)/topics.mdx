@@ -4,7 +4,7 @@ description: Send each campaign for one topic, and keep each contact's subscript
 icon: Tags
 ---
 
-Topics split your marketing mail into lists a contact subscribes to separately: product news, a newsletter, event invitations. A project with topics sends every campaign for exactly one topic, to the contacts subscribed to it, and a contact who unsubscribes from one topic keeps receiving the others: the unsubscribe link of a campaign's email drops that campaign's topic only (see [Unsubscribe & preferences pages](/guides/unsubscribe-pages#topics)).
+Topics split your marketing mail into lists a contact subscribes to separately: product news, a newsletter, event invitations. A project with topics sends every campaign for exactly one topic, to the contacts subscribed to it, and a contact who unsubscribes from one topic keeps receiving the others: the unsubscribe link of a campaign's email drops that campaign's topic only (see [Unsubscribe & preferences pages](/unsubscribe-pages#topics)).
 
 Turn topics on in **Settings → Topics** ("Send campaigns per topic"), then add the project's topics there or through the API.
 
@@ -34,7 +34,7 @@ The contact's own **Subscribed** state keeps its meaning of "may receive marketi
 ## What changes in a project with topics
 
 - **Campaigns** need a topic before they are sent, and reach only the contacts of their audience who are subscribed to it. A campaign without a valid topic reaches nobody.
-- **Transactional campaigns** are not available; send mail that must ignore subscriptions through [`/v1/send`](/concepts/transactional-emails).
+- **Transactional campaigns** are not available; send mail that must ignore subscriptions through [`/v1/send`](/transactional-emails).
 - **Workflows and `/v1/send`** send transactional templates only; a marketing or headless template is refused, so marketing mail always goes through a campaign and its topic. A `/v1/send` without a template is your own transactional mail.
 
 Turning topics off again keeps every campaign that has a topic limited to it, so a scheduled campaign never reaches more contacts than it was planned for; such a campaign keeps its topic but cannot take a new one. A scheduled campaign that has no usable topic when it is due goes back to a draft instead of sending.

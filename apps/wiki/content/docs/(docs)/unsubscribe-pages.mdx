@@ -134,7 +134,7 @@ If you build your own opt-out surface, you can append `?e=` yourself. The value 
 
 ## Topics
 
-In a project with [topics](/concepts/topics), an unsubscribe from a campaign's email drops that campaign's topic only, and the contact keeps receiving the others:
+In a project with [topics](/topics), an unsubscribe from a campaign's email drops that campaign's topic only, and the contact keeps receiving the others:
 
 - **One-click** (`List-Unsubscribe`) unsubscribes the contact from the topic of the email it came in.
 - **The unsubscribe page** asks about that topic ("Unsubscribe from Product news"), offers **Unsubscribe from all emails** as a second choice, and lets the recipient subscribe to the topic again.
@@ -153,7 +153,7 @@ Content-Type: application/json
 
 ## Your own unsubscribe page
 
-A project can send its recipients to a page of its own instead of Plunk's: set **Unsubscribe URL** in the project settings to a [Liquid](/guides/template-language) template. Plunk renders it for every email, and the result becomes every list-management link of that email: `{{unsubscribeUrl}}`, `{{subscribeUrl}}` and `{{manageUrl}}`, the link in the marketing footer, and the `List-Unsubscribe` header.
+A project can send its recipients to a page of its own instead of Plunk's: set **Unsubscribe URL** in the project settings to a [Liquid](/template-language) template. Plunk renders it for every email, and the result becomes every list-management link of that email: `{{unsubscribeUrl}}`, `{{subscribeUrl}}` and `{{manageUrl}}`, the link in the marketing footer, and the `List-Unsubscribe` header.
 
 ```liquid
 https://example.com/unsubscribe?contact={{ id }}&topic={{ topic.slug }}&e={{ emailId }}
@@ -172,7 +172,7 @@ While the template is set:
 
 - **Plunk's own pages are off.** `/contacts/public/:id` and its subscribe, unsubscribe and snooze routes answer `404`, as for an unknown contact.
 - **Links in mail sent before** go to your page: the hosted pages (the footer's link and `{{unsubscribeUrl}}`) and a `GET` of Plunk's `/unsubscribe/:id` (`302`) forward to the URL the template renders for that email. Only a link that names one of the contact's emails (`?e=`) is forwarded; any other answers `404`.
-- **One-click from mail sent before** (a `POST` to Plunk's `/unsubscribe/:id`) still unsubscribes in Plunk and answers success, since RFC 8058 asks for no redirect and an unsubscribe must never be lost. Listen to the `contact.unsubscribed` [webhook](/guides/webhooks) to take these into your own records.
+- **One-click from mail sent before** (a `POST` to Plunk's `/unsubscribe/:id`) still unsubscribes in Plunk and answers success, since RFC 8058 asks for no redirect and an unsubscribe must never be lost. Listen to the `contact.unsubscribed` [webhook](/webhooks) to take these into your own records.
 - **A marketing email the template renders no URL for fails** (`The unsubscribe URL template rendered no http(s) URL for this email`) instead of going out without a working way out. Other emails go out, with an empty `{{unsubscribeUrl}}` and no `List-Unsubscribe`.
 
 ### Reporting unsubscribes back

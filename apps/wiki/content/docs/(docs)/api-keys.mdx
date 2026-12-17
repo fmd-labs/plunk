@@ -11,6 +11,8 @@ A project has one public key and any number of secret keys. Both go in the same 
 | Public | `pk_`       | `POST /v1/track` only                                | Browser and mobile code       |
 | Secret | `sk_plunk_` | Every other public endpoint, within its permissions | Your server, never the client |
 
+The fork also supports [scoped keys](#scoped-keys) for draft and sync operations. Their route limits still apply after the upgrade.
+
 The project comes from the key, so API requests don't take a project ID.
 
 ## Create a secret key
@@ -193,7 +195,7 @@ Projects that existed before multiple keys have their old secret key as a full-a
 
 ## Scoped keys
 
-A project can also have **scoped keys**: secret keys for agents and integrations that may call only part of the API. A scoped key starts with `sk_scoped_` and is used like the secret key. Each one holds one or more scopes. The routes a scope lists are the only ones it may call. any other route answers `403` with code `FORBIDDEN`, including routes added in later versions.
+A project can also have **scoped keys**: secret keys for agents and integrations that may call only part of the API. A scoped key starts with `sk_scoped_` and is used like the secret key. Each one holds one or more scopes. The routes a scope lists are the only ones it may call. Any other route answers `403` with code `FORBIDDEN`, including routes added in later versions.
 
 | Scope   | May call |
 | ------- | -------- |

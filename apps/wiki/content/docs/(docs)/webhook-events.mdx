@@ -391,7 +391,7 @@ This event fires when an email is received at your verified domain. See [Receivi
 
 `contact.subscribed` and `contact.unsubscribed` carry no event data by default. The `event` field will be an empty object `{}`.
 
-The exceptions carry a `reason` (a change Plunk made on its own: a bounce, a complaint, a snooze starting or ending) or a `topic` (a change to one [topic](/concepts/topics) rather than the contact's subscription):
+The exceptions carry a `reason` (a change Plunk made on its own: a bounce, a complaint, a snooze starting or ending) or a `topic` (a change to one [topic](/topics) rather than the contact's subscription):
 
 ```json
 {
@@ -402,7 +402,7 @@ The exceptions carry a `reason` (a change Plunk made on its own: a bounce, a com
 <TypeTable
   type={{
     reason: { type: 'string', description: 'Why the state changed: `bounce` or `complaint` (unsubscribed automatically), `snooze` (the contact snoozed), or `snooze_expired` (`contact.subscribed` when a snooze ends).' },
-    topic: { type: 'string', description: 'The slug of the topic the contact left or joined, when the change was to one topic (an unsubscribe link, the preferences page, or a reported unsubscribe; see [Unsubscribe pages](/guides/unsubscribe-pages)).' },
+    topic: { type: 'string', description: 'The slug of the topic the contact left or joined, when the change was to one topic (an unsubscribe link, the preferences page, or a reported unsubscribe; see [Unsubscribe pages](/unsubscribe-pages)).' },
   }}
 />
 
@@ -507,7 +507,7 @@ It does not fire for emails that were never tried because their campaign was can
 
 With `stalled_without_checkpoint`, the attempt that sent the message may still be running, only held up. Should it record later that SES accepted the message, the email becomes `SENT` and `email.sent` follows the `email.failed`.
 
-A workflow runs once per contact unless it allows re-entry (see [workflows](/concepts/workflows)), and even then, an event for a contact whose previous run of the workflow is still going starts nothing. To forward as many failures as you can, allow re-entry and keep the workflow to its Webhook step; the failures of one contact that arrive together can still start a single run. Webhooks are not retried either, so treat [`GET /v1/emails/:id`](/api-reference/public-api/getEmail) as the source of truth for an email's status.
+A workflow runs once per contact unless it allows re-entry (see [workflows](/workflows)), and even then, an event for a contact whose previous run of the workflow is still going starts nothing. To forward as many failures as you can, allow re-entry and keep the workflow to its Webhook step; the failures of one contact that arrive together can still start a single run. Webhooks are not retried either, so treat [`GET /v1/emails/:id`](/api-reference/public-api/getEmail) as the source of truth for an email's status.
 
 <Callout type="warn">
 Do not send an email from a workflow that `email.failed` triggers: when that email fails too, it triggers the workflow again.

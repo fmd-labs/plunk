@@ -7,7 +7,7 @@ import {ZodError} from 'zod';
 
 import {factories} from '../../../../../test/helpers';
 import {ErrorCode, HttpException, NotFound} from '../../exceptions';
-import {V1Emails} from '../Emails';
+import {V1Emails} from '../V1Emails';
 
 /**
  * Call the handler and settle on whichever it does: answer, or hand an error to `next`.

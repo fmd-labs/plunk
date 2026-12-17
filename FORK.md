@@ -306,6 +306,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/services/__tests__/SESService.rawEmail.test.ts`
   - `packages/shared/src/__tests__/send-schema.headers.test.ts`
   - `apps/smtp/src/message.ts`
+  - `apps/smtp/src/__tests__/message.test.ts`
 - **What:** Upstream now rejects controls in attachment content types. The MIME builder rejects line
   breaks in addresses, attachment fields and header values, and rejects invalid header names. The fork
   also encodes unstructured `X-` headers, removes controls from structured header values and rejects
@@ -439,7 +440,7 @@ It skips HTML comments and fenced code blocks.
 - **Kind:** feature
 - **Upstream:** not proposed
 - **Files:**
-  - `apps/api/src/controllers/Emails.ts`
+  - `apps/api/src/controllers/V1Emails.ts`
   - `apps/api/src/controllers/__tests__/Emails.test.ts`
   - `apps/api/src/app.ts`
   - `apps/api/src/middleware/requestLogger.ts`
@@ -1183,7 +1184,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/services/EmailAssembly.ts`
   - `apps/api/src/controllers/Unsubscribe.ts`
   - `apps/api/src/controllers/Contacts.ts`
-  - `apps/api/src/controllers/Emails.ts`
+  - `apps/api/src/controllers/V1Emails.ts`
   - `apps/api/src/controllers/Users.ts`
   - `apps/api/src/services/__tests__/listManagement.test.ts`
   - `apps/api/src/jobs/__tests__/email-processor.unsubscribeUrl.test.ts`
@@ -1360,7 +1361,7 @@ It skips HTML comments and fenced code blocks.
   customer. The worker's last steps (layout CSS, footer, wrapper and headers) moved into `assembleEmail`, which the
   worker and the test share; a parity test checks that a test equals the member's real email but for the email id,
   the subject marker and `X-Plunk-Test`. The dashboard's test dialog picks the contact (**Render as**, searched only
-  while the dialog is open).
+  while the dialog is open). A V1 key also needs `contacts: read` to choose a contact. Draft keys cannot choose one.
 - **Sync to 0.18:** `assembleEmail` passes upstream's `senderOneClickUrl` (a headless body's own one-click link,
   marked `data-plunk-one-click`) to the headers, as upstream's worker does.
 - **Why:** a test that skips variables, layout and footer cannot be reviewed before a campaign goes out.
@@ -1595,7 +1596,7 @@ It skips HTML comments and fenced code blocks.
     page takes the token out of the URL once read.
 - **Why:** dashboard accounts can send email for every project they belong to; a password alone is a single point of
   failure.
-- **Remove when:** upstream has two-factor authentication.
+- **Remove when:** upstream can enforce the same factors on password and OAuth sign-ins and existing accounts have migrated.
 
 ### D40 — Corrected API docs
 
@@ -1666,6 +1667,17 @@ It skips HTML comments and fenced code blocks.
   version.
 - **Remove when:** upstream's image installs nginx 1.30.7 or later by constraint, or its Alpine base can no longer
   resolve an older one.
+
+### D44 — Deterministic pagination example
+
+- **Since:** 2026-12-17
+- **Kind:** test
+- **Upstream:** not proposed
+- **Files:**
+  - `test/examples/example.test.ts`
+- **What:** Order both pages by creation time and ID. Rows created in the same millisecond can otherwise
+  appear on both pages when PostgreSQL selects a different plan for each limit.
+- **Remove when:** the upstream example uses a unique order.
 
 ## Repository settings
 

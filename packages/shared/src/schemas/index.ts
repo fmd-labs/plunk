@@ -380,24 +380,24 @@ const replyToUpdate = z.preprocess(value => (value === '' ? null : value), email
 
 export const TemplateSchemas = {
   create: z.object({
-    name: z.string().min(1).max(100),
-    description: z.string().max(500).optional(),
+    name: required,
+    description: z.string().nullish(),
     subject: z.string().min(1),
     body: z.string().min(1),
     from: email,
-    fromName: z.string().max(100).nullish(),
-    replyTo: email.nullish(),
-    type: z.nativeEnum(TemplateType).default('MARKETING'),
+    fromName: z.string().nullish(),
+    replyTo: replyToUpdate,
+    type: z.nativeEnum(TemplateType).nullish(),
     // The layout the body is sent in (fork D34): left out, the project's default layout; null, none.
     layoutId: uuid.nullish(),
   }),
   update: z.object({
-    name: z.string().min(1).max(100).optional(),
-    description: z.string().max(500).optional(),
+    name: z.string().optional(),
+    description: z.string().nullish(),
     subject: z.string().min(1).optional(),
     body: z.string().min(1).optional(),
     from: email.optional(),
-    fromName: z.string().max(100).nullish(),
+    fromName: z.string().nullish(),
     replyTo: replyToUpdate,
     type: z.nativeEnum(TemplateType).optional(),
     // The layout the body is sent in (fork D34); null removes it.

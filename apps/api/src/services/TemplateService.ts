@@ -74,7 +74,7 @@ export class TemplateService {
 
   public static async create(
     projectId: string,
-    data: z.input<typeof TemplateSchemas.create>,
+    data: z.infer<typeof TemplateSchemas.create>,
     by?: ChangedBy,
   ): Promise<Template> {
     return prisma.template.create({

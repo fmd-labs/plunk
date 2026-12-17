@@ -31,7 +31,7 @@ Add layouts in **Settings → Layouts**, or through the API.
 
 ## How an email is put together
 
-1. **The body goes into the slot** before the email's one [template](/guides/template-language) pass. The layout and the body render together, with the same variables: `{{ email }}`, contact data, `{{ unsubscribeUrl }}` and the rest work in the layout as in the body.
+1. **The body goes into the slot** before the email's one [template](/template-language) pass. The layout and the body render together, with the same variables: `{{ email }}`, contact data, `{{ unsubscribeUrl }}` and the rest work in the layout as in the body.
 2. **The CSS is inlined** into `style` attributes when the email is sent, since many mail clients drop stylesheets. Media queries and font faces stay in a `<style>` block, as they cannot be inlined. A `<style>` block in the layout itself is inlined too; rules that cannot be inlined (`@import`, `@supports`, client-targeting selectors) belong in a `<style data-embed>` block, which is kept as it is.
 3. **The footer:** a layout that links to `{{ unsubscribeUrl }}` or `{{ manageUrl }}` replaces Plunk's marketing footer, once the rendered email shows that link in an `href` outside HTML comments (an Outlook-only `<!--[if mso]>` block does not count). A layout without one keeps Plunk's footer below it.
 

@@ -191,7 +191,7 @@ describe('campaign pacing', () => {
     await QueueService.queueCampaignBatch({campaignId: 'c', batchNumber: 2, limit: 500});
 
     expect(add.mock.calls[0]![2]).toEqual({jobId: 'campaign-c-42-batch-2', delay: 300});
-    expect(add.mock.calls[1]![2]).toEqual({jobId: 'campaign-c-batch-2', delay: undefined});
+    expect(add.mock.calls[1]![2]).toEqual({jobId: 'campaign-c-0-batch-2', delay: undefined});
   });
 
   it('changes the pace of a sending campaign, and nothing else about it', async () => {

@@ -8,7 +8,8 @@ import {ApiKeys} from '../../controllers/ApiKeys.js';
 import {Campaigns} from '../../controllers/Campaigns.js';
 import {Contacts} from '../../controllers/Contacts.js';
 import {Domains} from '../../controllers/Domains.js';
-import {Emails, V1Emails} from '../../controllers/Emails.js';
+import {Emails} from '../../controllers/Emails.js';
+import {V1Emails} from '../../controllers/V1Emails.js';
 import {Layouts} from '../../controllers/Layouts.js';
 import {Segments} from '../../controllers/Segments.js';
 import {Templates} from '../../controllers/Templates.js';
@@ -77,6 +78,20 @@ describe('scoped API key routes', () => {
 
     expect(Object.keys(SCOPED_ROUTES).length).toBeGreaterThan(30);
     expect(unmatched).toEqual([]);
+  });
+
+  it('requires contact read access for a V1 key to render a test as a chosen contact', async () => {
+    const {key} = await factories.createApiKey({
+      projectId,
+      fullAccess: false,
+      permissions: {campaigns: 'write', emails: 'write'},
+    });
+    const answer = await request(app)
+      .post('/campaigns/00000000-0000-4000-8000-000000000000/test')
+      .set('Authorization', `Bearer ${key}`)
+      .send({email: 'member@example.org', contactId: '00000000-0000-4000-8000-000000000001'});
+    expect(answer.status).toBe(403);
+    expect(answer.body).toEqual({message: 'This API key needs contacts: read.'});
   });
 
   it('refuses every other route, method and spelling', async () => {
