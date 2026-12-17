@@ -1701,7 +1701,7 @@ Settings that live in GitHub rather than in files:
   commit (`Require green CI`); keep both lists in step.
 - Tags matching `v*-fork.*` cannot be moved or deleted.
 - Merge methods: squash for fork changes, merge commits for upstream syncs; rebase merging is off.
-- GitHub may disable every workflow of the fork "due to the scale of GitHub Actions usage" (it did on 2026-11-10).
+- GitHub may disable every workflow of the fork "due to the scale of GitHub Actions usage" (it did on 2026-11-10 and again on 2026-12-17).
   Pushes and pull requests then get no run and no `github-actions` check suite, while the API still reports Actions
   as enabled, so required checks never report and `Fork release` cannot run. The Actions tab shows the banner; a
   maintainer re-enables the workflows there ("I understand my workflows, go ahead and re-enable them"); the

@@ -158,19 +158,19 @@ Adds a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) chec
 
 ## Two-Factor Authentication
 
-Lets users who sign in with email and password protect their account with an authenticator app (TOTP) and single-use recovery codes. They turn it on from their account page; see [Two-factor authentication](/two-factor-authentication) for how it works for them. Google and GitHub logins are not affected: those accounts rely on the provider's own two-factor settings.
+This switch controls upstream authenticator enrollment for password accounts. The fork also supports passkeys and authenticator apps for password and OAuth sign-ins. Each account uses one factor system. See [Two-factor authentication](/two-factor-authentication).
 
 | Variable                    | Required | Description                                                                                                                         | Default |
 | --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `TWO_FACTOR_ENABLED`        | No       | When `true`, users can set up two-factor authentication. The API refuses to start if it is `true` without a valid encryption key.   | `false` |
-| `TWO_FACTOR_ENCRYPTION_KEY` | No       | 32 random bytes, base64-encoded. Encrypts the stored authenticator secrets and recovery codes. Generate with `openssl rand -base64 32`. | —       |
+| `TWO_FACTOR_ENABLED`        | No       | When `true`, password users without fork factors can enroll upstream TOTP. The API refuses to start if it is `true` without a valid encryption key.   | `false` |
+| `TWO_FACTOR_ENCRYPTION_KEY` | No       | 32 random bytes, base64-encoded. Encrypts authenticator secrets and protects new recovery code hashes. Generate with `openssl rand -base64 32`. | —       |
 
 <Callout type="warn">
   Never change `TWO_FACTOR_ENCRYPTION_KEY` once users have set up two-factor authentication: the stored secrets can no longer be read, and those users cannot log in. Turning `TWO_FACTOR_ENABLED` off does not remove anyone's second factor either; users who set one up are still asked for it at login.
 </Callout>
 
 <Callout type="info">
-  A user who loses both their authenticator and their recovery codes cannot sign in. To let them back in, delete their rows from the `mfa_factors` and `mfa_recovery_codes` tables; they can then log in with their password and set up two-factor authentication again.
+  Keep the original key on upgrades. Older fork authenticator secrets can also depend on the original `JWT_SECRET` until the user signs in with an authenticator code. Existing fork passkeys and recovery codes continue to work. Use a verified account recovery process if a user loses all their factors.
 </Callout>
 
 ## Stripe
