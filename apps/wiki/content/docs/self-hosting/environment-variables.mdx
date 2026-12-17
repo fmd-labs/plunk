@@ -13,6 +13,7 @@ description: Every variable a self-hosted Plunk reads, with its default
 | `DIRECT_DATABASE_URL` | Yes      | Direct PostgreSQL connection string used by Prisma migrations. Must bypass any connection pooler. Auto-configured in Docker.   | `postgresql://plunk:password@postgres:5432/plunk` |
 | `REDIS_URL`           | Yes      | Redis connection string.                                                     | `redis://redis:6379`                              |
 | `NODE_ENV`            | No       | Application environment. Set to `production` for production deployments.     | `production`                                      |
+| `PLUNK_ROLLING`       | No       | Image only. Check migration status without applying migrations, serve `/ready` and drain HTTP and workers on shutdown. Requires a proxy that checks readiness and a stop timeout of at least 210 seconds. See the repository README. | `false` (default) |
 | `PORT`                | No       | Port the API server listens on.                                              | `8080` (default)                                  |
 
 ## URLs & Domains

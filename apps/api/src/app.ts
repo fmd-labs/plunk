@@ -92,6 +92,12 @@ const server = new (class extends Server {
 
     this.app.use(requestIdMiddleware);
 
+    // D45: the local supervisor checks this every second. Keep these probes
+    // out of the three request logs. GET /health still serves full diagnostics.
+    if (process.env.PLUNK_ROLLING === 'true') {
+      this.app.head('/health', (_req, res) => res.status(200).end());
+    }
+
     // Log all requests and responses with request ID (console/file logs)
     this.app.use(requestLogger);
 

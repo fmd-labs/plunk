@@ -26,6 +26,7 @@ upstream plunk_wiki {
 server {
     listen ${NGINX_PORT} default_server;
     server_name ${API_DOMAIN};
+    ${ROLLING_LOCATION}
 
     # The API enforces the real limit, which follows MAX_ATTACHMENT_SIZE_MB (SES takes at most 40 MB)
     client_max_body_size 80M;
@@ -47,6 +48,7 @@ server {
 server {
     listen ${NGINX_PORT};
     server_name ${DASHBOARD_DOMAIN};
+    ${ROLLING_LOCATION}
 
     client_max_body_size 10M;
 
@@ -67,6 +69,7 @@ server {
 server {
     listen ${NGINX_PORT};
     server_name ${LANDING_DOMAIN};
+    ${ROLLING_LOCATION}
 
     client_max_body_size 10M;
 
@@ -87,6 +90,7 @@ server {
 server {
     listen ${NGINX_PORT};
     server_name ${WIKI_DOMAIN};
+    ${ROLLING_LOCATION}
 
     client_max_body_size 10M;
 

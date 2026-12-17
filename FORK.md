@@ -1690,6 +1690,34 @@ It skips HTML comments and fenced code blocks.
   appear on both pages when PostgreSQL selects a different plan for each limit.
 - **Remove when:** the upstream example uses a unique order.
 
+### D45 — Readiness and graceful shutdown for rolling HTTP deployments
+
+- **Since:** 2026-12-17
+- **Kind:** feature
+- **Upstream:** fork-only
+- **Files:**
+  - `.env.self-host.example`
+  - `Dockerfile`
+  - `README.md`
+  - `apps/api/src/app.ts`
+  - `apps/api/src/jobs/worker.ts`
+  - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
+  - `docker-compose.yml`
+  - `docker-entrypoint-nginx.sh`
+  - `docker/nginx/nginx.conf.template`
+  - `docker/nginx/rolling.mjs`
+  - `docker/nginx/setup-nginx.sh`
+  - `scripts/fork/test-rolling.mjs`
+- **What:** With `PLUNK_ROLLING=true`, the image checks Prisma migration status before it starts.
+  The container health check and each HTTP host use `/ready`. The supervisor checks API response,
+  frontend listeners, schedule registration, running workers, PostgreSQL and Redis. On shutdown it
+  withdraws readiness, drains nginx and then stops PM2. The worker gets up to 120 seconds to finish
+  active jobs. See the [deployment procedure](README.md#rolling-http-deployments) for limits and tests.
+  By default the bundled stack still runs migrations and starts nginx under PM2.
+- **Why:** API health alone can hide a broken worker. Concurrent startup migrations may break the
+  outgoing application. Stopping PM2 and nginx together can interrupt HTTP requests and active jobs.
+- **Remove when:** upstream supports migration checks, worker readiness and ordered shutdown in its image.
+
 ## Repository settings
 
 Settings that live in GitHub rather than in files:
