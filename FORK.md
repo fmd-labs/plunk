@@ -1463,6 +1463,8 @@ It skips HTML comments and fenced code blocks.
   - `apps/wiki/content/docs/api-reference/endpoints.mdx`
   - `apps/api/src/middleware/permissions.ts`
   - `apps/api/src/services/MfaService.ts`
+  - `apps/api/src/services/SessionService.ts`
+  - `apps/api/src/controllers/__tests__/ApiKeys.test.ts`
   - `apps/web/src/components/StepUp.tsx`
   - `apps/web/src/components/settings/ProjectSettings.tsx`
 - **What:**
@@ -1565,6 +1567,8 @@ It skips HTML comments and fenced code blocks.
   - `apps/web/src/components/StepUp.tsx`
   - `apps/web/src/components/account/TwoFactorRows.tsx`
 - **What:**
+  - **Step-up:** new session tokens include a random JWT ID. Two sign-ins by one user in the same second
+    cannot share a passkey challenge or a five-minute confirmation window. Existing tokens remain valid.
   - **Factors:** a user can turn on an authenticator app (TOTP, RFC 6238: SHA-1, six digits, 30 seconds, one step
     of drift either way; `Totp.ts`, no dependency) and add passkeys (WebAuthn through `@simplewebauthn/server` and
     `/browser`; the relying party is `DASHBOARD_URI`'s host, discoverable credentials, `none` attestation). The

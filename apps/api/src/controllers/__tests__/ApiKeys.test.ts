@@ -133,7 +133,11 @@ describe('API key management', () => {
   describe('step-up', () => {
     it('asks a 2FA user for a code, and honours it for this session for five minutes', async () => {
       await enableMfa(adminId);
+      // Two real sign-ins can share the same JWT issuance second.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
       const token = SessionService.sign(adminId);
+      const otherToken = SessionService.sign(adminId);
+      clock.mockRestore();
 
       const refused = await call(projects.createApiKey!, {userId: adminId, token, params: {id: projectId}, body: {name: 'x'}});
       expect(refused.error?.errorCode).toBe(ErrorCode.STEP_UP_REQUIRED);
@@ -148,7 +152,7 @@ describe('API key management', () => {
       // Another session of the same user does not inherit the window
       const other = await call(projects.createApiKey!, {
         userId: adminId,
-        token: SessionService.sign(adminId) + ' ',
+        token: otherToken,
         params: {id: projectId},
         body: {name: 'y'},
       });

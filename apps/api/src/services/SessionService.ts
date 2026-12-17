@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 
 import type {Request, Response} from 'express';
 import jsonwebtoken from 'jsonwebtoken';
@@ -86,7 +86,8 @@ export class SessionService {
 
   /** A signed token for this user, valid for one session lifetime. */
   public static sign(userId: string): string {
-    return jsonwebtoken.sign({id: userId}, JWT_SECRET, {expiresIn: SESSION_LIFETIME_SECONDS});
+    // Fork D39: sessions issued in the same second must not share a step-up window.
+    return jsonwebtoken.sign({id: userId}, JWT_SECRET, {expiresIn: SESSION_LIFETIME_SECONDS, jwtid: randomUUID()});
   }
 
   /** Sign the user in on this response. */
