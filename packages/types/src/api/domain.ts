@@ -1,5 +1,5 @@
-/** One SES-side check: `off` means it was never configured for this identity. */
-export type DomainCheckStatus = 'pass' | 'pending' | 'fail' | 'off';
+/** One SES-side check: `off` means it was never configured for this identity. `unknown` means SES denied the lookup. */
+export type DomainCheckStatus = 'pass' | 'pending' | 'fail' | 'off' | 'unknown';
 
 export type DmarcPolicy = 'none' | 'quarantine' | 'reject';
 

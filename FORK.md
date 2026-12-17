@@ -365,27 +365,31 @@ It skips HTML comments and fenced code blocks.
   - `apps/wiki/content/docs/self-hosting/environment-variables.mdx`
   - `apps/wiki/content/docs/(docs)/data-retention.mdx`
   - `docker-compose.yml`
-- **What:** `EMAIL_BODY_RETENTION_DAYS` (default `90`, upstream's fixed value) sets how many days a sent email keeps its
-  rendered HTML body before the worker's daily cleanup clears it; `0` keeps every body, and the maximum is `36500`. Anything
-  else stops the API and the worker at startup. The bundled `docker-compose.yml` passes the variable to the container.
-  `processCleanup` is exported for tests.
-- **Also:** the cleanup no longer clears the body of an email that is still `PENDING` or `SENDING`, which the worker
-  would then send empty (upstream keeps only `SCHEDULED` emails' bodies, since 0.18). With upstream's 90 days a send rarely lasts that long; a short retention makes it likely. An
-  email that never leaves `PENDING` or `SENDING` keeps its body.
+- **What:** `EMAIL_BODY_RETENTION_DAYS` sets the daily cleanup cutoff. It defaults to 90 days. Set it
+  to `0` to keep content indefinitely. Values outside 0–36500 prevent startup. The worker clears
+  rendered HTML, attachments and the body copy in `email.received` events. Unlike 0.18, upgrading
+  also removes attachments and inbound copies that already exceed the limit on the next run.
+  Back up any content you need first. Delivery history and analytics remain available.
+- **Also:** `PENDING`, `SENDING` and `SCHEDULED` email keeps its body and attachments until it settles.
 - **Remove when:** upstream makes the retention configurable.
 
-### D12 — Complete IAM policy in the SES setup guide
+### D12 — SES permissions and domain status
 
 - **Since:** 2026-09-24
-- **Kind:** docs
+- **Kind:** fix
 - **Upstream:** not proposed
 - **Files:**
   - `apps/wiki/content/docs/self-hosting/email-setup.mdx`
-- **What:** the documented IAM policy adds `ses:GetSendQuota`, without which the email worker cannot read the account's
-  sending rate and, unless `EMAIL_RATE_LIMIT_PER_SECOND` sets one, falls back to 14 emails per second, and
-  `ses:DeleteIdentity`, which deleting a domain uses to remove its SES identity. The worker calls `GetSendQuota` when
-  it starts, the API `DeleteIdentity`.
-- **Remove when:** upstream's policy lists both actions.
+  - `apps/api/src/services/SESService.ts`
+  - `apps/api/src/services/DomainService.ts`
+  - `apps/api/src/services/__tests__/DomainService.test.ts`
+  - `packages/types/src/api/domain.ts`
+  - `apps/web/src/components/settings/DomainsSettings.tsx`
+- **What:** the setup guide lists `ses:GetSendQuota` for worker pacing, `ses:DeleteIdentity` for
+  domain removal and `ses:GetIdentityMailFromDomainAttributes` for return path status. When an older
+  IAM policy denies the last call, the dashboard shows the return path as unchecked. DKIM and DMARC
+  still work. Other SES failures propagate.
+- **Remove when:** upstream documents these actions and handles missing read access.
 
 ### D13 — Link to the deployment's source code
 
@@ -1572,8 +1576,10 @@ It skips HTML comments and fenced code blocks.
   - **Factors:** a user can turn on an authenticator app (TOTP, RFC 6238: SHA-1, six digits, 30 seconds, one step
     of drift either way; `Totp.ts`, no dependency) and add passkeys (WebAuthn through `@simplewebauthn/server` and
     `/browser`; the relying party is `DASHBOARD_URI`'s host, discoverable credentials, `none` attestation). The
-    first factor comes with ten one-time recovery codes, shown once, stored as SHA-256 hashes salted with the user
-    (`fork_recovery_codes`); they go with the last factor. The app's secret is stored encrypted (AES-256-GCM, key
+    first factor comes with ten one-time recovery codes, shown once, stored in `fork_recovery_codes`. With a dedicated
+    encryption key, new codes use HMAC-SHA-256 with a separate derived key. Older codes and installations
+    without a dedicated key use user-salted SHA-256. Keep the dedicated key stable to preserve new codes.
+    Removing the last factor removes the codes. The app's secret is stored encrypted (AES-256-GCM, key
     derived with HKDF from `TWO_FACTOR_ENCRYPTION_KEY`, or else `JWT_SECRET`; a secret under `JWT_SECRET`'s key moves
     to the dedicated one when used) in `users.fork_totp_secret`, with `fork_totp_enabled_at`; passkeys in
     `fork_passkeys` (credential id, public key, a 64-bit signature counter, transports, device type, backup state).
@@ -1590,7 +1596,8 @@ It skips HTML comments and fenced code blocks.
   - **Settings:** `GET /two-factor`, `POST /two-factor/totp/setup` and `POST|DELETE /two-factor/totp`,
     `POST /two-factor/recovery-codes`, `POST /two-factor/passkeys/options`, `POST /two-factor/passkeys`,
     `DELETE /two-factor/passkeys/:id`, for the signed-in user. Changes need a session from the last 15 minutes (the
-    session token's `iat`), so a leaked older session can't add a passkey or turn the factor off, and a request whose
+    session token's `iat`). Once a factor exists, changes also require confirmation in the same session
+    within five minutes. A request whose
     `Origin` isn't the dashboard is refused (some have no body, so no CORS preflight would stop a cross-site form).
     Since 0.18 upstream refuses a state-changing request from an origin outside the API's allow-list on every
     session route first (`assertTrustedOrigin`); the fork's check still refuses the allowed origins that are not the

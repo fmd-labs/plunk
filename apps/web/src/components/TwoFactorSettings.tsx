@@ -28,6 +28,8 @@ import {formatRelativeTime} from '../lib/format';
 import {network} from '../lib/network';
 import {addPasskey, isPasskeyCancel, type Passkey, type TwoFactorStatus, usePasskeysSupported} from '../lib/twoFactor';
 
+import {isStepUpCancelled, useStepUp} from './StepUp';
+
 const errorText = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
 
 /** Codes shown once: to copy or download, then gone. */
@@ -94,6 +96,7 @@ function TotpSetupDialog({
   onClose: () => void;
   onEnabled: (recoveryCodes: string[] | null) => void;
 }) {
+  const {confirmIdentity, isPrompting} = useStepUp();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -101,14 +104,15 @@ function TotpSetupDialog({
     e.preventDefault();
     setBusy(true);
     try {
-      const {recoveryCodes} = await network.fetch<{recoveryCodes: string[] | null}, typeof TwoFactorSchemas.enableTotp>(
-        'POST',
-        '/two-factor/totp',
-        {code},
+      const {recoveryCodes} = await confirmIdentity(() =>
+        network.fetch<{recoveryCodes: string[] | null}, typeof TwoFactorSchemas.enableTotp>('POST', '/two-factor/totp', {
+          code,
+        }),
       );
       setCode('');
       onEnabled(recoveryCodes);
     } catch (error) {
+      if (isStepUpCancelled(error)) return;
       toast.error(errorText(error, 'Couldn’t turn on the authenticator app. Try again.'));
     } finally {
       setBusy(false);
@@ -116,7 +120,7 @@ function TotpSetupDialog({
   };
 
   return (
-    <Dialog open={setup !== null} onOpenChange={open => !open && onClose()}>
+    <Dialog open={setup !== null && !isPrompting} onOpenChange={open => !open && onClose()}>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={enable} className="space-y-4">
           <DialogHeader>
@@ -179,6 +183,7 @@ function deviceName(): string {
  * need a sign-in from the last 15 minutes.
  */
 export function TwoFactorSettings({passwordAccount}: {passwordAccount: boolean}) {
+  const {confirmIdentity} = useStepUp();
   const {data: upstream} = useSWR<MfaStatus>(passwordAccount ? '/users/@me/mfa' : null);
   const {data: status, error: statusError, mutate} = useSWR<TwoFactorStatus>('/two-factor', {revalidateOnFocus: true});
   const canUsePasskeys = usePasskeysSupported();
@@ -217,12 +222,12 @@ export function TwoFactorSettings({passwordAccount}: {passwordAccount: boolean})
   const run = async (change: () => Promise<{recoveryCodes?: string[] | null} | void>, failure: string) => {
     setBusy(true);
     try {
-      const result = await change();
+      const result = await confirmIdentity(change);
       if (result && result.recoveryCodes) {
         setCodes(result.recoveryCodes);
       }
     } catch (error) {
-      if (!isPasskeyCancel(error)) {
+      if (!isPasskeyCancel(error) && !isStepUpCancelled(error)) {
         toast.error(errorText(error, failure));
       }
     } finally {

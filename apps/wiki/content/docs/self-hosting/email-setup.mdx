@@ -21,6 +21,7 @@ description: Configure Amazon SES to send, track and receive email
       "Action": [
         "ses:SetIdentityMailFromDomain",
         "ses:GetIdentityDkimAttributes",
+        "ses:GetIdentityMailFromDomainAttributes",
         "ses:SendRawEmail",
         "ses:GetIdentityVerificationAttributes",
         "ses:VerifyDomainDkim",
@@ -35,6 +36,8 @@ description: Configure Amazon SES to send, track and receive email
   ]
 }
 ```
+
+`ses:GetIdentityMailFromDomainAttributes` lets Plunk check the return path. If SES denies this read, the dashboard still shows DKIM and DMARC but cannot check the return path.
 
 `ses:GetSendQuota` lets the email worker read your account's sending rate when it starts, unless `EMAIL_RATE_LIMIT_PER_SECOND` sets the rate; without either, the worker falls back to 14 emails per second. `ses:DeleteIdentity` removes a domain's SES identity when the domain is deleted from Plunk and no other project uses it.
 

@@ -1,6 +1,7 @@
 import {Server} from '@overnightjs/core';
 import cookies from 'cookie-parser';
 import {json, type NextFunction, type Request, type Response} from 'express';
+import {createHash} from 'node:crypto';
 import jsonwebtoken from 'jsonwebtoken';
 import request from 'supertest';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -82,6 +83,9 @@ describe('two-factor authentication', () => {
   /** A code from a step that hasn't been used yet: the next one, which the window still accepts. */
   const nextCode = (secret: string) => totpCode(base32Decode(secret), totpStep() + 1);
 
+  const stepUp = (code: string) =>
+    request(app).post('/users/@me/step-up').set('Cookie', session).send({code}).expect(200);
+
   it('uses a v0.18 fork authenticator without exposing its encrypted secret or bypassing key-management checks', async () => {
     // The old AES-GCM envelope for the test key and base32 secret below.
     const totpSecret = 'v1.AQEBAQEBAQEBAQEB.iWLR5asv4qwP4OnfSwuuFw.6RPdJOOBKrdEWB4V5kXGgA';
@@ -114,6 +118,17 @@ describe('two-factor authentication', () => {
       .send({code: nextCode(secret)})
       .expect(200);
     expect((await createKey()).status).toBe(201);
+  });
+
+  it('protects newly generated recovery codes and still accepts a legacy hash once', async () => {
+    const {recoveryCodes} = await enableTotp();
+    const legacy = (code: string) =>
+      createHash('sha256').update(`${user.id}:${code.replace('-', '')}`).digest('hex');
+    const stored = await prisma.recoveryCode.findMany({where: {userId: user.id}});
+    expect(stored.map(row => row.codeHash)).not.toContain(legacy(recoveryCodes[0]!));
+    await prisma.recoveryCode.update({where: {id: stored[0]!.id}, data: {codeHash: legacy('abcde-fghij')}});
+    await stepUp('abcde-fghij');
+    await request(app).post('/users/@me/step-up').set('Cookie', session).send({code: 'abcde-fghij'}).expect(400);
   });
 
   it('uses the existing authenticator and one-time recovery codes for sensitive changes', async () => {
@@ -324,6 +339,7 @@ describe('two-factor authentication', () => {
     expect(wrongUser.status).toBe(400);
     expect(wrongUser.body.message).toBe('The passkey did not work');
 
+    await stepUp(added.body.recoveryCodes[0]);
     // The same authenticator again: refused, not a server error.
     const again = await request(app).post('/two-factor/passkeys/options').set('Cookie', session);
     const duplicate = await request(app)
@@ -384,6 +400,7 @@ describe('two-factor authentication', () => {
   });
 
   it('changes factors only from a sign-in of the last 15 minutes', async () => {
+    await enableTotp();
     const old = `next_token=${jsonwebtoken.sign({id: user.id, iat: Math.floor(Date.now() / 1000) - 16 * 60}, JWT_SECRET)}`;
     for (const [method, path, body] of [
       ['post', '/two-factor/totp/setup'],
@@ -394,6 +411,7 @@ describe('two-factor authentication', () => {
       ['post', '/two-factor/passkeys', {name: 'x', response: {id: 'x', rawId: 'x', type: 'public-key', response: {}}}],
       ['delete', '/two-factor/passkeys/00000000-0000-4000-8000-000000000000'],
     ] as const) {
+      await request(app)[method](path).set('Cookie', session).send(body).expect(403);
       const answer = await request(app)[method](path).set('Cookie', old).send(body);
       expect(answer.status, path).toBe(403);
       expect(answer.body.details).toEqual({reason: 'recent_sign_in_required'});
@@ -402,7 +420,8 @@ describe('two-factor authentication', () => {
   });
 
   it('takes changes only from the dashboard', async () => {
-    await enableTotp();
+    const {secret} = await enableTotp();
+    await stepUp(nextCode(secret));
     const {origin} = TwoFactorService.relyingParty();
     const elsewhere = await request(app)
       .post('/two-factor/recovery-codes')
@@ -417,7 +436,8 @@ describe('two-factor authentication', () => {
   });
 
   it('tells the user about every change to their factors', async () => {
-    const {recoveryCodes} = await enableTotp();
+    const {secret, recoveryCodes} = await enableTotp();
+    await stepUp(nextCode(secret));
     const {challenge} = (await signIn()).body.data;
     await request(app).post('/two-factor/code').send({challenge, code: recoveryCodes[0]});
     await request(app).post('/two-factor/recovery-codes').set('Cookie', session);
@@ -438,7 +458,8 @@ describe('two-factor authentication', () => {
   });
 
   it('drops the recovery codes with the last factor', async () => {
-    await enableTotp();
+    const {secret} = await enableTotp();
+    await stepUp(nextCode(secret));
     const removed = await request(app).delete('/two-factor/totp').set('Cookie', session);
     expect(removed.status).toBe(200);
     expect(await prisma.recoveryCode.count({where: {userId: user.id}})).toBe(0);

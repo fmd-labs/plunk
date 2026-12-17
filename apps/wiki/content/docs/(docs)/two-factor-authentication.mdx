@@ -127,11 +127,11 @@ A passkey can also sign in **on its own**, with **Sign in with a passkey** on th
 
 The first factor a user turns on comes with ten recovery codes, shown once. Each code signs in once, in place of the app or a passkey. The account page shows how many are left and can generate a new set, which replaces the old one.
 
-The codes are removed together with the user's last factor.
+Removing the last factor removes the codes. If you set a dedicated encryption key, keep it safe. New recovery codes also depend on that key. Codes from before this upgrade still work.
 
 ### Changing factors
 
-Adding or removing a factor, and generating new recovery codes, needs a sign-in from the last 15 minutes. That way a session that leaked earlier can't add its own passkey or turn two-factor authentication off. When the session is older, the account page asks the user to sign in again.
+Adding or removing a factor, and generating new recovery codes, needs a sign-in from the last 15 minutes. Once you have a factor, confirm the change with a passkey, an app code or a recovery code. Confirmation lasts five minutes in that session. When the session is older, the account page asks the user to sign in again.
 
 These changes are accepted only from the dashboard. When platform emails are set up (`PLUNK_API_KEY`), the user gets an email about each one, and about each recovery code used to sign in, so a change they didn't make doesn't go unnoticed.
 

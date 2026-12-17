@@ -32,6 +32,8 @@ function sesStatus(status: string | null): DomainCheckStatus {
   switch (status) {
     case null:
       return 'off';
+    case 'Unknown':
+      return 'unknown';
     case 'Success':
       return 'pass';
     case 'Failed':

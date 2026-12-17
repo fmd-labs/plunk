@@ -38,7 +38,7 @@ function isRecentSignIn(req: Request): boolean {
  * browser send a change with its cookie (some of these requests have no body, so no preflight stops them), and a
  * session that leaked days ago can't add its own passkey or turn the second factor off.
  */
-function assertCanChange(req: Request): void {
+async function assertCanChange(req: Request, res: Response): Promise<void> {
   const origin = req.headers.origin;
   if (origin && origin !== TwoFactorService.relyingParty().origin) {
     throw new NotAllowed('Change two-factor authentication from the dashboard', 'cross_origin');
@@ -46,6 +46,7 @@ function assertCanChange(req: Request): void {
   if (!isRecentSignIn(req)) {
     throw new NotAllowed('Sign in again to change two-factor authentication', 'recent_sign_in_required');
   }
+  await MfaService.requireRecentStepUp(req, sessionUserId(res));
 }
 
 async function signedInUser(res: Response) {
@@ -151,7 +152,7 @@ export class TwoFactor {
   @Middleware([isAuthenticated, requireEmailVerified])
   @CatchAsync
   public async setupTotp(req: Request, res: Response, _next: NextFunction) {
-    assertCanChange(req);
+    await assertCanChange(req, res);
     return res.json(await TwoFactorService.startTotp(await signedInUser(res)));
   }
 
@@ -164,7 +165,7 @@ export class TwoFactor {
   @Middleware([isAuthenticated, requireEmailVerified])
   @CatchAsync
   public async enableTotp(req: Request, res: Response, _next: NextFunction) {
-    assertCanChange(req);
+    await assertCanChange(req, res);
     const {code} = TwoFactorSchemas.enableTotp.parse(req.body);
     return res.json(await TwoFactorService.enableTotp((await signedInUser(res)).id, code));
   }
@@ -177,7 +178,7 @@ export class TwoFactor {
   @Middleware([isAuthenticated, requireEmailVerified])
   @CatchAsync
   public async disableTotp(req: Request, res: Response, _next: NextFunction) {
-    assertCanChange(req);
+    await assertCanChange(req, res);
     await TwoFactorService.disableTotp((await signedInUser(res)).id);
     return res.json({success: true});
   }
@@ -190,7 +191,7 @@ export class TwoFactor {
   @Middleware([isAuthenticated, requireEmailVerified])
   @CatchAsync
   public async recoveryCodes(req: Request, res: Response, _next: NextFunction) {
-    assertCanChange(req);
+    await assertCanChange(req, res);
     return res.json({recoveryCodes: await TwoFactorService.regenerateRecoveryCodes((await signedInUser(res)).id)});
   }
 
@@ -202,7 +203,7 @@ export class TwoFactor {
   @Middleware([isAuthenticated, requireEmailVerified])
   @CatchAsync
   public async passkeyRegistrationOptions(req: Request, res: Response, _next: NextFunction) {
-    assertCanChange(req);
+    await assertCanChange(req, res);
     return res.json(await TwoFactorService.registrationOptions(await signedInUser(res)));
   }
 
@@ -214,7 +215,7 @@ export class TwoFactor {
   @Middleware([isAuthenticated, requireEmailVerified])
   @CatchAsync
   public async addPasskey(req: Request, res: Response, _next: NextFunction) {
-    assertCanChange(req);
+    await assertCanChange(req, res);
     const {name, response} = TwoFactorSchemas.registerPasskey.parse(req.body);
     const user = await signedInUser(res);
     const added = await TwoFactorService.register(user.id, name, response as unknown as RegistrationResponseJSON);
@@ -229,7 +230,7 @@ export class TwoFactor {
   @Middleware([isAuthenticated, requireEmailVerified])
   @CatchAsync
   public async removePasskey(req: Request, res: Response, _next: NextFunction) {
-    assertCanChange(req);
+    await assertCanChange(req, res);
     const {id} = UtilitySchemas.id.parse(req.params);
     await TwoFactorService.removePasskey((await signedInUser(res)).id, id);
     return res.json({success: true});

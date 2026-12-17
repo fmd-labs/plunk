@@ -244,7 +244,8 @@ function checksFor(auth: DomainAuthentication): Check[] {
     {
       key: 'mailFrom',
       label: 'Return path',
-      severity: auth.mailFrom === 'pass' ? 'pass' : auth.mailFrom === 'off' ? 'unknown' : 'warning',
+      severity:
+        auth.mailFrom === 'pass' ? 'pass' : auth.mailFrom === 'off' || auth.mailFrom === 'unknown' ? 'unknown' : 'warning',
     },
     {
       key: 'dmarc',

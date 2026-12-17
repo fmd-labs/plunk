@@ -50,6 +50,10 @@ const deriveKey = (secret: string, purpose: string) =>
 const SECRET_KEYS = LEGACY_TWO_FACTOR_ENCRYPTION_KEY
   ? [deriveKey(LEGACY_TWO_FACTOR_ENCRYPTION_KEY, 'totp-secret-v1'), deriveKey(JWT_SECRET, 'totp-secret-v1')]
   : [deriveKey(JWT_SECRET, 'totp-secret-v1')];
+// A dedicated key protects new codes against a database-only leak. Recovery must survive JWT rotation.
+const RECOVERY_KEY = LEGACY_TWO_FACTOR_ENCRYPTION_KEY
+  ? deriveKey(LEGACY_TWO_FACTOR_ENCRYPTION_KEY, 'recovery-code-v1')
+  : null;
 /** Signs a passkey sign-in's challenge, so the options need no state until the passkey answers. */
 const PASSKEY_TOKEN_KEY = deriveKey(JWT_SECRET, 'passkey-sign-in-v1');
 
@@ -244,9 +248,9 @@ export class TwoFactorService {
     return codes;
   }
 
-  /** A code's hash, salted with the user, so one pass over a dump can't test every user's codes at once. */
-  private static hashRecoveryCode(userId: string, code: string): string {
-    return createHash('sha256')
+  /** Keep accepting codes issued before a dedicated key was set. */
+  private static hashRecoveryCode(userId: string, code: string, key = RECOVERY_KEY): string {
+    return (key ? createHmac('sha256', key) : createHash('sha256'))
       .update(`${userId}:${code.toLowerCase().replace(/[^a-z0-9]/g, '')}`)
       .digest('hex');
   }
@@ -304,7 +308,9 @@ export class TwoFactorService {
       return true;
     }
     // A recovery code works once: deleting it is what uses it, so two sign-ins can't both spend it.
-    const used = await prisma.recoveryCode.deleteMany({where: {userId, codeHash: this.hashRecoveryCode(userId, code)}});
+    const hashes = [this.hashRecoveryCode(userId, code)];
+    if (RECOVERY_KEY) hashes.push(this.hashRecoveryCode(userId, code, null));
+    const used = await prisma.recoveryCode.deleteMany({where: {userId, codeHash: {in: hashes}}});
     if (used.count !== 1) {
       return false;
     }

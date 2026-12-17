@@ -401,7 +401,7 @@ export class WorkflowExecutionService {
           currentStepId: fallbackTransition.toStep.id,
         })
       ) {
-      await this.processStepExecution(stepExecution.executionId, fallbackTransition.toStep.id);
+        await this.processStepExecution(stepExecution.executionId, fallbackTransition.toStep.id);
       }
     } else if (transitions.length > 0) {
       // No timeout branch, follow first transition
@@ -414,8 +414,8 @@ export class WorkflowExecutionService {
             currentStepId: nextStep.id,
           })
         ) {
-        await this.processStepExecution(stepExecution.executionId, nextStep.id);
-      }
+          await this.processStepExecution(stepExecution.executionId, nextStep.id);
+        }
       }
     } else {
       // No transitions, complete workflow
@@ -539,7 +539,7 @@ export class WorkflowExecutionService {
         // cannot be removed, and it will find the wait claimed and stop. Failing here would
         // leave the claimed execution with nobody to move it on.
         try {
-        await QueueService.cancelWorkflowTimeout(stepExecution.id);
+          await QueueService.cancelWorkflowTimeout(stepExecution.id);
         } catch (error) {
           signale.warn(`[WORKFLOW] Could not cancel the timeout of step execution ${stepExecution.id}:`, error);
         }
@@ -849,9 +849,9 @@ export class WorkflowExecutionService {
 
     // Mark workflow as exited (a cancelled one stays cancelled, so nothing after this step runs)
     await this.updateUnlessCancelled(execution.id, {
-        status: WorkflowExecutionStatus.EXITED,
-        exitReason: reason || undefined,
-        completedAt: new Date(),
+      status: WorkflowExecutionStatus.EXITED,
+      exitReason: reason || undefined,
+      completedAt: new Date(),
     });
 
     return {

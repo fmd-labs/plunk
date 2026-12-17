@@ -1,3 +1,4 @@
+import type {GetIdentityDkimAttributesCommandInput, GetIdentityDkimAttributesCommandOutput} from '@aws-sdk/client-ses';
 import {Resolver} from 'node:dns/promises';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
@@ -608,6 +609,30 @@ describe('DomainService', () => {
       }
       return {projectId: project.id, ids: created.map(d => d.id)};
     }
+
+    it('keeps DKIM and DMARC visible when the SES policy cannot read the return path', async () => {
+      // Narrow the SDK overload to the Promise form used by the service.
+      const client: {
+        getIdentityDkimAttributes(input: GetIdentityDkimAttributesCommandInput): Promise<GetIdentityDkimAttributesCommandOutput>;
+      } = SESService.ses;
+      const dkim = vi.spyOn(client, 'getIdentityDkimAttributes').mockResolvedValue({
+        $metadata: {},
+        DkimAttributes: {'good.com': {DkimEnabled: true, DkimVerificationStatus: 'Success'}},
+      });
+      const mailFrom = vi.spyOn(SESService.ses, 'getIdentityMailFromDomainAttributes');
+      try {
+        mailFrom.mockRejectedValueOnce(Object.assign(new Error('Denied'), {name: 'AccessDenied'}));
+        zone({'_dmarc.good.com': [['v=DMARC1; p=reject']]});
+        const {projectId, ids} = await projectWith('good.com');
+        const result = await DomainService.getAuthentication(projectId);
+        expect(result[ids[0]!]).toEqual({dkim: 'pass', mailFrom: 'unknown', dmarc: {status: 'found', policy: 'reject'}});
+        mailFrom.mockRejectedValueOnce(new Error('timeout'));
+        await expect(SESService.getDomainAuthentication(['good.com'])).rejects.toThrow('timeout');
+      } finally {
+        dkim.mockRestore();
+        mailFrom.mockRestore();
+      }
+    });
 
     it('maps SES statuses and reads the DMARC policy, joining split TXT strings', async () => {
       vi.spyOn(SESService, 'getDomainAuthentication').mockResolvedValue(

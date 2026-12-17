@@ -212,15 +212,24 @@ export const getDomainAuthentication = async (
 
   const [dkim, mailFrom] = await Promise.all([
     ses.getIdentityDkimAttributes({Identities: domains}),
-    ses.getIdentityMailFromDomainAttributes({Identities: domains}),
+    ses.getIdentityMailFromDomainAttributes({Identities: domains}).catch((error: unknown) => {
+      // Older self-hosted policies can read DKIM but lack the new MAIL FROM read grant.
+      if (!(error instanceof Error) || error.name !== 'AccessDenied') throw error;
+      signale.warn('[SES] Return path status unavailable. Grant ses:GetIdentityMailFromDomainAttributes.');
+      return null;
+    }),
   ]);
 
   for (const [domain, attributes] of Object.entries(dkim.DkimAttributes ?? {})) {
-    const mailFromAttributes = mailFrom.MailFromDomainAttributes?.[domain];
+    const mailFromAttributes = mailFrom?.MailFromDomainAttributes?.[domain];
     result.set(domain, {
       dkim: attributes.DkimVerificationStatus ?? 'NotStarted',
       // A MAIL FROM domain that was never set has no status at all.
-      mailFrom: mailFromAttributes?.MailFromDomain ? (mailFromAttributes.MailFromDomainStatus ?? 'Pending') : null,
+      mailFrom: !mailFrom
+        ? 'Unknown'
+        : mailFromAttributes?.MailFromDomain
+          ? (mailFromAttributes.MailFromDomainStatus ?? 'Pending')
+          : null,
     });
   }
 
