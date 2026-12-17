@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 
 import {CampaignStatus, type Email, EmailSourceType, EmailStatus} from '@plunk/db';
-import {toPrismaJson} from '@plunk/types';
+import {toPrismaJson} from '../../database/json.js';
 import {Worker} from 'bullmq';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
@@ -9,7 +9,8 @@ import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {prisma as runtimePrisma} from '../../database/prisma.js';
 import {redis} from '../../database/redis.js';
 import {Keys} from '../../services/keys.js';
-import {emailQueue, QueueService} from '../../services/QueueService.js';
+import {QueueService} from '../../services/QueueService.js';
+import {emailQueue} from '../../jobs/queues.js';
 import {processSweep, sweepStalledEmails} from '../email-stall-sweep-processor';
 
 describe('sweepStalledEmails', () => {

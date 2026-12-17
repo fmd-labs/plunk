@@ -1,6 +1,7 @@
 import {EmailSourceType, EmailStatus, type Template, type TemplateType} from '@plunk/db';
-import {type ActionSchemas, type CompiledTemplate, compileTemplate} from '@plunk/shared';
-import type {SendEmailResult, ThrottleOptions} from '@plunk/types';
+import {type ActionSchemas, type CompiledTemplate, compileTemplate, templateVariables} from '@plunk/shared';
+import type {AuthResponse} from '../middleware/authContext.js';
+import type {SendEmailResult} from '@plunk/types';
 import {randomUUID} from 'node:crypto';
 import signale from 'signale';
 import type {z} from 'zod';
@@ -16,7 +17,7 @@ import {LAYOUT_HEADER, PRIORITY_HEADER, TEMPLATING_HEADER} from './EmailHeaderSe
 import {EmailNotQueuedError, EmailService} from './EmailService.js';
 import {composeBody, type SendLayout} from './LayoutService.js';
 import {QueueService, type SendPriority, storedPriority} from './QueueService.js';
-import {ThrottleService} from './ThrottleService.js';
+import {ThrottleService, type ThrottleOptions} from './ThrottleService.js';
 
 /**
  * Render budget of the API's pass over a send's subject and body, which runs while the request
@@ -39,6 +40,7 @@ export interface SendRecipient {
  * recipient.
  */
 export interface PreparedSend {
+  apiKeyId?: string;
   projectId: string;
   recipients: SendRecipient[];
   subject: string;
@@ -101,34 +103,10 @@ export type BatchEmailResult =
   | ({status: 'duplicate'} & Omit<QueuedEmail, 'status'>)
   | {status: 'failed'; error: BatchEmailError};
 
-/**
- * The error code of a refusal of an email of a batch, where no HTTP status tells refusals apart.
- * Some refusals of the send path carry no code of their own; within a batch, a `429` is the
- * billing limit, as the rate limit applies to the whole request.
- */
-function batchErrorCode(error: HttpException): string {
-  if (error.errorCode) {
-    return error.errorCode;
-  }
-  if (error.code >= 500) {
-    return ErrorCode.INTERNAL_SERVER_ERROR;
-  }
-  switch (error.code) {
-    case 429:
-      return ErrorCode.BILLING_LIMIT_EXCEEDED;
-    case 403:
-      return ErrorCode.FORBIDDEN;
-    case 404:
-      return ErrorCode.RESOURCE_NOT_FOUND;
-    default:
-      return ErrorCode.BAD_REQUEST;
-  }
-}
-
 function batchError(error: unknown): BatchEmailError {
   const status = error instanceof HttpException ? error.code : 500;
   return {
-    code: error instanceof HttpException ? batchErrorCode(error) : ErrorCode.INTERNAL_SERVER_ERROR,
+    code: error instanceof HttpException ? error.errorCode : ErrorCode.INTERNAL_SERVER_ERROR,
     // The message of a failure on Plunk's side is Plunk's own business: it can carry a database error.
     message: error instanceof HttpException && status < 500 ? error.message : 'The email could not be sent',
     // A limit that lifts, or a failure on Plunk's side.
@@ -143,7 +121,11 @@ function batchError(error: unknown): BatchEmailError {
 export type QueuedEmail = SendEmailResult;
 
 /** An email's result: scheduled when it was sent with `delivery.at`, queued otherwise. */
-function emailResult(contact: {id: string; email: string}, id: string, scheduledFor: Date | null | undefined): QueuedEmail {
+function emailResult(
+  contact: {id: string; email: string},
+  id: string,
+  scheduledFor: Date | null | undefined,
+): QueuedEmail {
   return scheduledFor
     ? {contact, email: id, status: 'scheduled', scheduledFor: scheduledFor.toISOString()}
     : {contact, email: id, status: 'queued'};
@@ -249,7 +231,12 @@ export class TransactionalSendService {
    * to plain placeholder substitution. Authoring-time surfaces (templates, campaigns)
    * are where a syntax error is worth failing the write.
    */
-  public static async prepare(projectId: string, request: SendRequest, cache?: PrepareCache): Promise<PreparedSend> {
+  public static async prepare(
+    projectId: string,
+    request: SendRequest,
+    cache?: PrepareCache,
+    auth?: Pick<AuthResponse, 'apiKeyId' | 'domainRestriction'>,
+  ): Promise<PreparedSend> {
     const {to, subject, body, subscribed, name, from, reply, headers, data, template, attachments} = request;
 
     const recipients = this.recipientsOf(to);
@@ -342,11 +329,14 @@ export class TransactionalSendService {
     }
 
     const sender = emailFrom;
-    await cached(cache?.domains, sender, () => DomainService.verifyEmailDomain(sender, projectId));
+    await cached(cache?.domains, sender, () =>
+      DomainService.verifyEmailDomain(sender, projectId, auth?.domainRestriction),
+    );
 
     return {
       projectId,
       recipients,
+      apiKeyId: auth?.apiKeyId,
       // The schema requires both unless a template supplies them.
       subject: emailSubject!,
       body: emailBody!,
@@ -445,22 +435,17 @@ export class TransactionalSendService {
       send.subscribeNewContacts,
     );
 
-    // Get merged data including non-persistent fields for template rendering
-    const mergedData = ContactService.getMergedData(contact, send.data);
-
     // The email's id, chosen before it exists so the links rendered into it can name it: the one
     // the idempotency claim derives, or a new one.
     const id = emailId ?? randomUUID();
 
     // Add system variables (email, unsubscribe URLs, etc.) to merged data
     // These are always available for template rendering
-    const dataWithSystemVars = {
-      ...mergedData,
-      id: contact.id,
-      email: contact.email,
-      data: mergedData, // Also available as nested data for {{data.fieldName}} syntax
-      ...EmailService.subscriptionUrls(contact, id, {unsubscribeUrlTemplate: send.unsubscribeUrlTemplate}),
-    };
+    const dataWithSystemVars = templateVariables(
+      contact,
+      EmailService.subscriptionUrls(contact, id, {unsubscribeUrlTemplate: send.unsubscribeUrlTemplate}),
+      {transient: send.data},
+    );
 
     // The email's only template pass (D28): it bakes in the request's data, persistent or not, and
     // the worker sends the result as it is stored. Data keys, which the public /v1/track endpoint
@@ -487,7 +472,10 @@ export class TransactionalSendService {
       );
 
       if (!throttleClaim.claimed) {
-        return {email: throttledResult({id: contact.id, email: contact.email}, throttleClaim.nextAllowedAt), created: false};
+        return {
+          email: throttledResult({id: contact.id, email: contact.email}, throttleClaim.nextAllowedAt),
+          created: false,
+        };
       }
 
       throttleClaimId = throttleClaim.claimId;
@@ -495,7 +483,9 @@ export class TransactionalSendService {
 
     let email;
     try {
-      email = await EmailService.sendTransactionalEmail({
+      email = await EmailService.enqueue({
+        kind: 'transactional',
+        apiKeyId: send.apiKeyId,
         id,
         claimed: emailId !== undefined,
         projectId: send.projectId,
@@ -566,14 +556,18 @@ export class TransactionalSendService {
    * sender domain that is not verified, a missing sender) fails the whole request with nothing
    * written. Each refusal names its email as `emails.<index>`.
    */
-  public static async prepareBatch(projectId: string, requests: SendRequest[]): Promise<PreparedSend[]> {
+  public static async prepareBatch(
+    projectId: string,
+    requests: SendRequest[],
+    auth?: Pick<AuthResponse, 'apiKeyId' | 'domainRestriction'>,
+  ): Promise<PreparedSend[]> {
     const prepared: PreparedSend[] = [];
     const errors: FieldError[] = [];
     // The emails of a batch mostly share a template and a sender: each is read and checked once.
     const cache: PrepareCache = {templates: new Map(), domains: new Map(), settings: new Map()};
     for (const [index, request] of requests.entries()) {
       try {
-        prepared.push(await this.prepare(projectId, request, cache));
+        prepared.push(await this.prepare(projectId, request, cache, auth));
       } catch (error) {
         if (!(error instanceof HttpException)) {
           throw error;
@@ -581,7 +575,7 @@ export class TransactionalSendService {
         const refusals =
           error instanceof ValidationError
             ? error.errors
-            : [{field: '', message: error.message, code: batchErrorCode(error)}];
+            : [{field: '', message: error.message, code: error.errorCode}];
         for (const refusal of refusals) {
           errors.push({...refusal, field: [`emails.${index}`, refusal.field].filter(Boolean).join('.')});
         }

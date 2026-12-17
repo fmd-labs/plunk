@@ -1,13 +1,14 @@
 import {CampaignStatus, EmailSourceType, EmailStatus, TopicBasis} from '@plunk/db';
 import {pacedBatchSize, pacedDelayMs, pacedDurationMs} from '@plunk/shared';
-import type {CampaignBatchJobData} from '@plunk/types';
+import type {CampaignBatchJobData} from '../../jobs/jobData';
 import {randomUUID} from 'node:crypto';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {CAMPAIGN_EMAIL_PRIORITY} from '../../app/constants';
 import {CampaignService} from '../CampaignService';
-import {campaignQueue, emailQueue, QueueService} from '../QueueService';
+import {campaignQueue, emailQueue} from '../../jobs/queues';
+import {QueueService} from '../QueueService';
 import {TopicService} from '../TopicService';
 
 /** Campaign pacing and the campaign email priority (D36). */
@@ -55,7 +56,7 @@ describe('campaign pacing', () => {
     let job: CampaignBatchJobData | undefined = first;
     while (job) {
       next.mockClear();
-      await CampaignService.processBatch(job.campaignId, job.batchNumber, job.offset, job.limit, job.cursor, job);
+      await CampaignService.processBatch(job);
       job = next.mock.calls[0]?.[0];
       if (job && between) {
         await between(job.batchNumber);
@@ -70,12 +71,11 @@ describe('campaign pacing', () => {
   const markSent = (campaignId: string) =>
     prisma.email.updateMany({where: {campaignId}, data: {status: EmailStatus.SENT, sentAt: new Date()}});
 
-  const firstBatch = (campaignId: string, sendToken?: number): CampaignBatchJobData => ({
+  const firstBatch = (campaignId: string, sendId?: number): CampaignBatchJobData => ({
     campaignId,
     batchNumber: 1,
-    offset: 0,
     limit: 500,
-    sendToken,
+    sendId,
   });
 
   it('splits an hour into twelve batches, and waits for each batch’s share of it', () => {
@@ -99,7 +99,7 @@ describe('campaign pacing', () => {
     const campaign = await sendingCampaign(24);
     const next = vi.spyOn(QueueService, 'queueCampaignBatch').mockResolvedValue(undefined as never);
 
-    await CampaignService.processBatch(campaign.id, 1, 0, 500);
+    await CampaignService.processBatch({campaignId: campaign.id, batchNumber: 1, limit: 500});
 
     expect(await prisma.email.count({where: {campaignId: campaign.id}})).toBe(2);
     expect(next).toHaveBeenCalledTimes(1);
@@ -112,7 +112,7 @@ describe('campaign pacing', () => {
     await contacts(3);
     const campaign = await sendingCampaign(null);
 
-    await CampaignService.processBatch(campaign.id, 1, 0, 2);
+    await CampaignService.processBatch({campaignId: campaign.id, batchNumber: 1, limit: 2});
 
     expect(await prisma.email.count({where: {campaignId: campaign.id}})).toBe(2);
   });
@@ -175,23 +175,23 @@ describe('campaign pacing', () => {
   it('skips a batch left over from an earlier send of the campaign', async () => {
     await contacts(2);
     const campaign = await sendingCampaign(null);
-    const sendToken = campaign.sentAt!.getTime();
+    const sendId = campaign.sentAt!.getTime();
 
-    await runChain(firstBatch(campaign.id, sendToken - 60_000));
+    await runChain(firstBatch(campaign.id, sendId - 60_000));
     expect(await prisma.email.count({where: {campaignId: campaign.id}})).toBe(0);
 
-    await runChain(firstBatch(campaign.id, sendToken));
+    await runChain(firstBatch(campaign.id, sendId));
     expect(await prisma.email.count({where: {campaignId: campaign.id}})).toBe(2);
   });
 
   it('names the send in the batch job id, and passes the delay on', async () => {
     const add = vi.spyOn(campaignQueue, 'add').mockResolvedValue(undefined as never);
 
-    await QueueService.queueCampaignBatch({campaignId: 'c', batchNumber: 2, offset: 0, limit: 500, sendToken: 42}, 300);
-    await QueueService.queueCampaignBatch({campaignId: 'c', batchNumber: 2, offset: 0, limit: 500});
+    await QueueService.queueCampaignBatch({campaignId: 'c', batchNumber: 2, limit: 500, sendId: 42}, 300);
+    await QueueService.queueCampaignBatch({campaignId: 'c', batchNumber: 2, limit: 500});
 
     expect(add.mock.calls[0]![2]).toEqual({jobId: 'campaign-c-42-batch-2', delay: 300});
-    expect(add.mock.calls[1]![2]).toEqual({jobId: 'campaign-c-batch-2', delay: undefined});
+    expect(add.mock.calls[1]![2]).toEqual({jobId: 'campaign-c-0-batch-2', delay: undefined});
   });
 
   it('changes the pace of a sending campaign, and nothing else about it', async () => {

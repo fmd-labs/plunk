@@ -1,3 +1,4 @@
+import {requirePermission} from '../middleware/permissions.js';
 import {Controller, Delete, Get, Middleware, Put} from '@overnightjs/core';
 import type {NextFunction, Request, Response} from 'express';
 import {TopicSchemas} from '@plunk/shared';
@@ -14,7 +15,7 @@ export class Topics {
    * List the project's topics
    */
   @Get('')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('contacts', 'read'), requireEmailVerified])
   @CatchAsync
   public async list(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -27,7 +28,7 @@ export class Topics {
    * Create the topic with this slug, or update it
    */
   @Put(':slug')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('contacts', 'write'), requireEmailVerified])
   @CatchAsync
   public async upsert(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -44,7 +45,7 @@ export class Topics {
    * Delete a topic and every contact's state for it
    */
   @Delete(':slug')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('contacts', 'write'), requireEmailVerified])
   @CatchAsync
   public async delete(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;

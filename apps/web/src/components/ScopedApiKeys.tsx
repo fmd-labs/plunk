@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {API_KEY_SCOPE_DESCRIPTIONS, API_KEY_SCOPES, type ApiKeyScope, type ApiKeySchemas} from '@plunk/shared';
+import {API_KEY_SCOPE_DESCRIPTIONS, API_KEY_SCOPES, type ApiKeyScope, type ScopedApiKeySchemas} from '@plunk/shared';
 import {
   Badge,
   Button,
@@ -28,8 +28,9 @@ import {
 import {KeyRound, Plus, Trash2} from 'lucide-react';
 import {toast} from 'sonner';
 import {ApiKeyDisplay} from './ApiKeyDisplay';
-import {formatRelativeTime} from '../lib/dateUtils';
-import {type ApiKey, useApiKeys} from '../lib/hooks/useApiKeys';
+import {formatRelativeTime} from '../lib/format';
+import {isStepUpCancelled, useStepUp} from './StepUp';
+import {type ApiKey, useScopedApiKeys} from '../lib/hooks/useApiKeys';
 import {network} from '../lib/network';
 
 /**
@@ -37,7 +38,8 @@ import {network} from '../lib/network';
  * member sees them; admins and owners (`canManage`) create and revoke them. A new key's secret is shown once.
  */
 export function ScopedApiKeys({canManage}: {canManage: boolean}) {
-  const {data: keys, mutate} = useApiKeys();
+  const {data: keys, mutate} = useScopedApiKeys();
+  const {confirmIdentity, isPrompting} = useStepUp();
   const [draft, setDraft] = useState<{name: string; scopes: ApiKeyScope[]} | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<ApiKey | null>(null);
@@ -47,11 +49,14 @@ export function ScopedApiKeys({canManage}: {canManage: boolean}) {
     if (!draft) return;
     setSaving(true);
     try {
-      const created = await network.fetch<{secret: string}, typeof ApiKeySchemas.create>('POST', '/api-keys', draft);
+      const created = await confirmIdentity(() =>
+        network.fetch<{secret: string}, typeof ScopedApiKeySchemas.create>('POST', '/api-keys', draft),
+      );
       await mutate();
       setDraft(null);
       setSecret(created.secret);
     } catch (error) {
+      if (isStepUpCancelled(error)) return;
       toast.error(error instanceof Error ? error.message : 'Couldn’t create the key. Try again.');
     } finally {
       setSaving(false);
@@ -61,10 +66,11 @@ export function ScopedApiKeys({canManage}: {canManage: boolean}) {
   const revoke = async () => {
     if (!revoking) return;
     try {
-      await network.fetch('DELETE', `/api-keys/${revoking.id}`);
+      await confirmIdentity(() => network.fetch('DELETE', `/api-keys/${revoking.id}`));
       await mutate();
       toast.success(`“${revoking.name}” revoked`);
     } catch (error) {
+      if (isStepUpCancelled(error)) return;
       toast.error(error instanceof Error ? error.message : 'Couldn’t revoke the key. Try again.');
     } finally {
       setRevoking(null);
@@ -72,8 +78,9 @@ export function ScopedApiKeys({canManage}: {canManage: boolean}) {
   };
 
   const toggleScope = (scope: ApiKeyScope, on: boolean) =>
-    setDraft(current =>
-      current && {...current, scopes: on ? [...current.scopes, scope] : current.scopes.filter(s => s !== scope)},
+    setDraft(
+      current =>
+        current && {...current, scopes: on ? [...current.scopes, scope] : current.scopes.filter(s => s !== scope)},
     );
 
   return (
@@ -85,8 +92,8 @@ export function ScopedApiKeys({canManage}: {canManage: boolean}) {
             Scoped API keys
           </CardTitle>
           <CardDescription>
-            Keys for agents and integrations that may call only part of the API, where the secret key above can do
-            everything. Campaigns, templates and segments show the key that made them.
+            Use these keys for drafting campaigns or syncing contacts. Campaigns, templates and segments show the key
+            that made them.
           </CardDescription>
         </div>
         {canManage && (
@@ -148,7 +155,7 @@ export function ScopedApiKeys({canManage}: {canManage: boolean}) {
         </CardContent>
       )}
 
-      <Dialog open={draft !== null} onOpenChange={open => !open && setDraft(null)}>
+      <Dialog open={draft !== null && !isPrompting} onOpenChange={open => !open && setDraft(null)}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Add a scoped key</DialogTitle>
@@ -214,7 +221,7 @@ export function ScopedApiKeys({canManage}: {canManage: boolean}) {
       </Dialog>
 
       <ConfirmDialog
-        open={revoking !== null}
+        open={revoking !== null && !isPrompting}
         onOpenChange={open => !open && setRevoking(null)}
         onConfirm={revoke}
         title={`Revoke ${revoking?.name ?? 'this key'}?`}

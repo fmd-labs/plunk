@@ -1,3 +1,4 @@
+import type {PublicTopic} from '@plunk/types';
 import {type Topic, TopicBasis} from '@plunk/db';
 
 import {prisma} from '../database/prisma.js';
@@ -16,14 +17,6 @@ import {TopicService} from './TopicService.js';
  *   turns Plunk's hosted pages and public contact routes off, and reports the unsubscribes its page
  *   took back to Plunk, so that they are counted against the email's campaign.
  */
-
-/** A topic as the hosted pages show it to a recipient. */
-export interface PublicTopic {
-  slug: string;
-  name: string;
-  description: string | null;
-  subscribed: boolean;
-}
 
 /** Where a request to Plunk's public unsubscribe routes goes. */
 export type HostedRoute =

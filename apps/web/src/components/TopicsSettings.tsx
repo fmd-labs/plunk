@@ -70,12 +70,10 @@ const EMPTY_DRAFT: TopicDraft = {
 
 /** Settings tab for a project's topics (fork D32): the switch that turns them on, and the topics themselves. */
 export function TopicsSettings() {
-  const {activeProject, updateActiveProject} = useActiveProject();
+  const {activeProject, updateProject} = useActiveProject();
   const {data: topics, mutate} = useSWR<Topic[]>(activeProject ? '/topics' : null);
   // `basis` is the topic's basis before this edit, to warn before an opt-in topic turns opt-out.
-  const [editing, setEditing] = useState<{draft: TopicDraft; isNew: boolean; basis?: TopicDraft['basis']} | null>(
-    null,
-  );
+  const [editing, setEditing] = useState<{draft: TopicDraft; isNew: boolean; basis?: TopicDraft['basis']} | null>(null);
   const [deleting, setDeleting] = useState<Topic | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -93,7 +91,7 @@ export function TopicsSettings() {
         `/users/@me/projects/${activeProject.id}`,
         flag,
       );
-      updateActiveProject(project);
+      updateProject(project);
       toast.success(message);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Couldn’t change the setting. Try again.');
@@ -161,9 +159,9 @@ export function TopicsSettings() {
             <div className="space-y-1">
               <Label htmlFor="topics-enabled">Send campaigns per topic</Label>
               <p className="text-sm text-neutral-500">
-                Every campaign then needs a topic, transactional campaigns are off (send that mail through the API),
-                and workflows and the API send transactional templates only. Turning topics off later keeps every
-                campaign that has a topic limited to it.
+                Every campaign then needs a topic, transactional campaigns are off (send that mail through the API), and
+                workflows and the API send transactional templates only. Turning topics off later keeps every campaign
+                that has a topic limited to it.
               </p>
             </div>
             <Switch
@@ -176,7 +174,9 @@ export function TopicsSettings() {
           </div>
           <div className="flex items-center justify-between gap-4 rounded-lg border border-neutral-200 p-4">
             <div className="space-y-1">
-              <Label htmlFor="subscribe-transactional-contacts">Subscribe contacts created by transactional sends</Label>
+              <Label htmlFor="subscribe-transactional-contacts">
+                Subscribe contacts created by transactional sends
+              </Label>
               <p className="text-sm text-neutral-500">
                 Off, a contact that a transactional send creates starts unsubscribed, so “subscribed” also means
                 marketing consent. Turn it on when topics hold the consent and “subscribed” should only mean “not

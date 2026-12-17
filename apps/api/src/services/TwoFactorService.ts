@@ -23,7 +23,7 @@ import {
 import * as React from 'react';
 import signale from 'signale';
 
-import {DASHBOARD_URI, JWT_SECRET, LANDING_URI, TWO_FACTOR_ENCRYPTION_KEY} from '../app/constants.js';
+import {DASHBOARD_URI, JWT_SECRET, LANDING_URI, LEGACY_TWO_FACTOR_ENCRYPTION_KEY} from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
 import {redis} from '../database/redis.js';
 import {BadRequest, NotAuthenticated, NotFound, RateLimitError} from '../exceptions/index.js';
@@ -47,9 +47,13 @@ const deriveKey = (secret: string, purpose: string) =>
   Buffer.from(hkdfSync('sha256', secret, 'plunk-fork-two-factor', purpose, 32));
 
 /** Keys for authenticator-app secrets: the current one first, then one a secret may still be stored under. */
-const SECRET_KEYS = TWO_FACTOR_ENCRYPTION_KEY
-  ? [deriveKey(TWO_FACTOR_ENCRYPTION_KEY, 'totp-secret-v1'), deriveKey(JWT_SECRET, 'totp-secret-v1')]
+const SECRET_KEYS = LEGACY_TWO_FACTOR_ENCRYPTION_KEY
+  ? [deriveKey(LEGACY_TWO_FACTOR_ENCRYPTION_KEY, 'totp-secret-v1'), deriveKey(JWT_SECRET, 'totp-secret-v1')]
   : [deriveKey(JWT_SECRET, 'totp-secret-v1')];
+// A dedicated key protects new codes against a database-only leak. Recovery must survive JWT rotation.
+const RECOVERY_KEY = LEGACY_TWO_FACTOR_ENCRYPTION_KEY
+  ? deriveKey(LEGACY_TWO_FACTOR_ENCRYPTION_KEY, 'recovery-code-v1')
+  : null;
 /** Signs a passkey sign-in's challenge, so the options need no state until the passkey answers. */
 const PASSKEY_TOKEN_KEY = deriveKey(JWT_SECRET, 'passkey-sign-in-v1');
 
@@ -70,6 +74,31 @@ interface SignIn {
 }
 
 export type PasskeySummary = Pick<Passkey, 'id' | 'name' | 'deviceType' | 'backedUp' | 'createdAt' | 'lastUsedAt'>;
+
+/**
+ * Both MFA formats have separate secrets and recovery codes. Serialize enrollment for
+ * each account so concurrent setup requests cannot leave two competing sets of factors.
+ */
+export async function enrollFactor<T>(
+  userId: string,
+  format: 'fork' | 'upstream',
+  enroll: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    const conflicting =
+      format === 'fork'
+        ? await tx.mfaFactor.findFirst({where: {userId, verifiedAt: {not: null}}, select: {id: true}})
+        : await tx.user.findFirst({
+            where: {id: userId, OR: [{totpEnabledAt: {not: null}}, {passkeys: {some: {}}}]},
+            select: {id: true},
+          });
+    if (conflicting) {
+      throw new BadRequest('Turn off the existing two-factor setup before switching to another one.');
+    }
+    return enroll(tx);
+  });
+}
 
 /**
  * Two-factor authentication (fork D39): an authenticator app (TOTP), passkeys, and recovery codes. With either
@@ -174,10 +203,12 @@ export class TwoFactorService {
     if (step === null || !(await this.claimStep(userId, step))) {
       throw new BadRequest('That code is not right. Check the time on your device and try the newest code.');
     }
-    await prisma.user.update({
-      where: {id: userId},
-      data: {totpSecret: this.encryptSecret(secret), totpEnabledAt: new Date()},
-    });
+    await enrollFactor(userId, 'fork', tx =>
+      tx.user.update({
+        where: {id: userId},
+        data: {totpSecret: this.encryptSecret(secret), totpEnabledAt: new Date()},
+      }),
+    );
     await Promise.all([redis.del(Keys.TwoFactor.totpSetup(userId)), this.forgetCachedUser(userId)]);
     const recoveryCodes = await this.ensureRecoveryCodes(userId);
     await this.notify(
@@ -217,9 +248,9 @@ export class TwoFactorService {
     return codes;
   }
 
-  /** A code's hash, salted with the user, so one pass over a dump can't test every user's codes at once. */
-  private static hashRecoveryCode(userId: string, code: string): string {
-    return createHash('sha256')
+  /** Keep accepting codes issued before a dedicated key was set. */
+  private static hashRecoveryCode(userId: string, code: string, key = RECOVERY_KEY): string {
+    return (key ? createHmac('sha256', key) : createHash('sha256'))
       .update(`${userId}:${code.toLowerCase().replace(/[^a-z0-9]/g, '')}`)
       .digest('hex');
   }
@@ -240,8 +271,19 @@ export class TwoFactorService {
 
   // Codes at sign-in
 
+  /** Key management counts guesses against the same budget as sign-in. */
+  public static async verifyStepUp(userId: string, code: string): Promise<boolean> {
+    const key = Keys.TwoFactor.attempts(userId);
+    if ((await this.count(key, ATTEMPT_WINDOW_SECONDS)) > ATTEMPTS_PER_USER) {
+      throw new RateLimitError('Too many attempts. Wait 15 minutes, then try again.');
+    }
+    if (!(await this.checkCode(userId, code, true))) return false;
+    await redis.del(key);
+    return true;
+  }
+
   /** Whether a code is the user's: a current authenticator code not used before, or an unused recovery code. */
-  private static async checkCode(userId: string, input: string): Promise<boolean> {
+  private static async checkCode(userId: string, input: string, stepUp = false): Promise<boolean> {
     const code = input.replace(/\s+/g, '');
     if (/^\d{6}$/.test(code)) {
       const user = await prisma.user.findUnique({where: {id: userId}, select: {totpSecret: true, totpEnabledAt: true}});
@@ -266,14 +308,16 @@ export class TwoFactorService {
       return true;
     }
     // A recovery code works once: deleting it is what uses it, so two sign-ins can't both spend it.
-    const used = await prisma.recoveryCode.deleteMany({where: {userId, codeHash: this.hashRecoveryCode(userId, code)}});
+    const hashes = [this.hashRecoveryCode(userId, code)];
+    if (RECOVERY_KEY) hashes.push(this.hashRecoveryCode(userId, code, null));
+    const used = await prisma.recoveryCode.deleteMany({where: {userId, codeHash: {in: hashes}}});
     if (used.count !== 1) {
       return false;
     }
     const left = await prisma.recoveryCode.count({where: {userId}});
     await this.notify(
       userId,
-      'A recovery code was used to sign in',
+      stepUp ? 'A recovery code was used to confirm a change' : 'A recovery code was used to sign in',
       `${left === 1 ? '1 recovery code is' : `${left} recovery codes are`} left. Make new ones on your account page when you run low.`,
     );
     return true;
@@ -421,19 +465,21 @@ export class TwoFactorService {
     const {credential, credentialDeviceType, credentialBackedUp} = verification.registrationInfo;
     let passkey: PasskeySummary;
     try {
-      passkey = await prisma.passkey.create({
-        data: {
-          userId,
-          name,
-          credentialId: credential.id,
-          publicKey: Buffer.from(credential.publicKey),
-          counter: BigInt(credential.counter),
-          transports: credential.transports ?? [],
-          deviceType: credentialDeviceType,
-          backedUp: credentialBackedUp,
-        },
-        select: {id: true, name: true, deviceType: true, backedUp: true, createdAt: true, lastUsedAt: true},
-      });
+      passkey = await enrollFactor(userId, 'fork', tx =>
+        tx.passkey.create({
+          data: {
+            userId,
+            name,
+            credentialId: credential.id,
+            publicKey: Buffer.from(credential.publicKey),
+            counter: BigInt(credential.counter),
+            transports: credential.transports ?? [],
+            deviceType: credentialDeviceType,
+            backedUp: credentialBackedUp,
+          },
+          select: {id: true, name: true, deviceType: true, backedUp: true, createdAt: true, lastUsedAt: true},
+        }),
+      );
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new BadRequest('This passkey is added already');
@@ -540,6 +586,36 @@ export class TwoFactorService {
     } catch {
       return null;
     }
+  }
+
+  /** A separate challenge, valid for one session and unusable as a sign-in token. */
+  public static async stepUpOptions(userId: string, session: string) {
+    const passkeys = await prisma.passkey.findMany({where: {userId}, select: {credentialId: true, transports: true}});
+    if (!passkeys.length) throw new BadRequest('No passkey is set up for this account');
+    const options = await generateAuthenticationOptions({
+      rpID: this.relyingParty().rpID,
+      allowCredentials: passkeys.map(key => ({id: key.credentialId, transports: key.transports})),
+      userVerification: 'required',
+    });
+    const challenge = randomBytes(32).toString('base64url');
+    await redis.setex(Keys.TwoFactor.stepUp(session, challenge), REGISTRATION_TTL_SECONDS, options.challenge);
+    return {challenge, options};
+  }
+
+  public static async verifyPasskeyStepUp(
+    userId: string,
+    session: string,
+    challenge: string,
+    response: AuthenticationResponseJSON,
+  ) {
+    const key = Keys.TwoFactor.stepUp(session, challenge);
+    const expected = await redis.get(key);
+    if (!expected || !(await redis.del(key))) throw new BadRequest('Request a new passkey challenge');
+    const passkey = await prisma.passkey.findUnique({where: {credentialId: response.id}});
+    if (!passkey || passkey.userId !== userId) throw new BadRequest('The passkey did not work');
+    const counter = await this.verifyPasskey(passkey, response, expected, true);
+    if (counter === null) throw new BadRequest('The passkey did not work');
+    await this.markUsed(passkey.id, counter);
   }
 
   /** Completes a sign-in with a passkey, after the password or on its own; the user it signs in. */

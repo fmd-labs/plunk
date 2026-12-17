@@ -15,8 +15,9 @@ vi.mock('../SESService.js', async importOriginal => ({
 }));
 
 interface SentMessage {
-  to: string[];
-  content: {subject: string; html: string};
+  to: {email: string};
+  subject: string;
+  html: string;
   headers: Record<string, string>;
   tracking: boolean;
 }
@@ -63,10 +64,10 @@ describe('campaign test sends', () => {
     await CampaignService.sendTest(projectId, test.id, member);
 
     const message = sent();
-    expect(message.to).toEqual([member]);
-    expect(message.content.subject).toBe('[TEST] Hi Ada');
-    expect(message.content.html).toContain('<div class="content" style="color: #123456;"><p>Hello Ada</p></div>');
-    expect(message.content.html).toContain('update your preferences');
+    expect(message.to).toEqual({email: member});
+    expect(message.subject).toBe('[TEST] Hi Ada');
+    expect(message.html).toContain('<div class="content" style="color: #123456;"><p>Hello Ada</p></div>');
+    expect(message.html).toContain('update your preferences');
     expect(message.headers).toMatchObject({'List-Id': 'News <news.example.com>', 'X-Plunk-Test': 'true'});
     expect(message.headers['List-Unsubscribe']).toMatch(/\/unsubscribe\//);
     expect(message.tracking).toBe(false);
@@ -80,10 +81,10 @@ describe('campaign test sends', () => {
     const foreign = await factories.createContact({projectId: other.id, email: 'eve@example.org'});
     const test = await campaign({subject: 'For {{ email }}', body: '<p>{{ firstName }}</p>'});
 
-    await CampaignService.sendTest(projectId, test.id, member, ada.id);
-    expect(sent().content.subject).toBe('[TEST] For ada@example.org');
+    await CampaignService.sendTest(projectId, test.id, member, undefined, ada.id);
+    expect(sent().subject).toBe('[TEST] For ada@example.org');
 
-    await expect(CampaignService.sendTest(projectId, test.id, member, foreign.id)).rejects.toThrow('Contact not found');
+    await expect(CampaignService.sendTest(projectId, test.id, member, undefined, foreign.id)).rejects.toThrow('Contact not found');
   });
 
   it("links to the member's own contact, never the one the test is rendered as", async () => {
@@ -91,12 +92,12 @@ describe('campaign test sends', () => {
     const customer = await factories.createContact({projectId, email: 'customer@example.org'});
     const test = await campaign({body: '<p><a href="{{ unsubscribeUrl }}">Leave</a></p>'});
 
-    await CampaignService.sendTest(projectId, test.id, member, customer.id);
+    await CampaignService.sendTest(projectId, test.id, member, undefined, customer.id);
 
     const message = sent();
     expect(message.headers['List-Unsubscribe']).toContain(`/unsubscribe/${own.id}`);
-    expect(message.content.html).toContain(`/unsubscribe/${own.id}`);
-    expect(message.content.html).not.toContain(customer.id);
+    expect(message.html).toContain(`/unsubscribe/${own.id}`);
+    expect(message.html).not.toContain(customer.id);
     expect(JSON.stringify(message.headers)).not.toContain(customer.id);
   });
 
@@ -104,8 +105,8 @@ describe('campaign test sends', () => {
     const test = await campaign({subject: 'For {{ email }}', body: '<p>Hi {{ firstName ?? there }}</p>'});
 
     await CampaignService.sendTest(projectId, test.id, member);
-    expect(sent().content.subject).toBe(`[TEST] For ${member}`);
-    expect(sent().content.html).toContain('<p>Hi there</p>');
+    expect(sent().subject).toBe(`[TEST] For ${member}`);
+    expect(sent().html).toContain('<p>Hi there</p>');
 
     await expect(CampaignService.sendTest(projectId, test.id, 'stranger@example.org')).rejects.toThrow(
       'project members',

@@ -8,7 +8,9 @@ import {ErrorCode, HttpException, ValidationError} from '../../exceptions';
 import {BillingLimitService} from '../../services/BillingLimitService';
 import {ContactService} from '../../services/ContactService';
 import {EmailService} from '../../services/EmailService';
-import {emailQueue, QueueService} from '../../services/QueueService';
+import {QueueService} from '../../services/QueueService';
+import {emailQueue} from '../../jobs/queues.js';
+import type {AuthResponse} from '../../middleware/authContext.js';
 import {Actions} from '../Actions';
 
 interface BatchResponse {
@@ -28,11 +30,16 @@ type BatchOutcome = {status: number; body: BatchResponse} | {error: unknown};
  * Call the handler and settle on whichever it does: answer, or hand an error to `next`.
  * `CatchAsync` does not return the handler's promise, so awaiting the call would not wait for it.
  */
-function sendBatch(projectId: string, emails: unknown[], headers: Record<string, string> = {}) {
+function sendBatch(
+  projectId: string,
+  emails: unknown[],
+  headers: Record<string, string> = {},
+  auth: Partial<AuthResponse> = {},
+) {
   return new Promise<BatchOutcome>(resolve => {
     let status = 200;
     const res = {
-      locals: {auth: {type: 'apiKey', projectId}},
+      locals: {auth: {type: 'apiKey', projectId, permissions: {fullAccess: true, permissions: {}}, ...auth}},
       status(code: number) {
         status = code;
         return this;
@@ -75,6 +82,40 @@ describe('POST /v1/send/batch', () => {
   function countEmails() {
     return prisma.email.count({where: {projectId}});
   }
+
+  it('requires contact write access before a batch changes consent', async () => {
+    const outcome = await sendBatch(
+      projectId,
+      [
+        {...message, to: 'ada@example.com'},
+        {...message, to: 'grace@example.com', subscribed: true},
+      ],
+      {},
+      {permissions: {fullAccess: false, permissions: {emails: 'write'}}},
+    );
+    expect(errorOf(outcome)).toMatchObject({code: 403, errorCode: ErrorCode.API_KEY_PERMISSION_DENIED});
+    expect(await countEmails()).toBe(0);
+    expect(await prisma.contact.count({where: {projectId}})).toBe(0);
+  });
+
+  it('checks restricted domains before queueing anything and attributes each email to the calling key', async () => {
+    const domain = await prisma.domain.findFirstOrThrow({where: {projectId}});
+    const batch = [
+      {...message, to: 'ada@example.com'},
+      {...message, to: 'grace@example.com'},
+    ];
+    const refused = await sendBatch(projectId, batch, {}, {domainRestriction: {domainIds: []}});
+    expect(errorOf(refused)).toMatchObject({
+      errors: [
+        {field: 'emails.0', code: ErrorCode.API_KEY_DOMAIN_NOT_ALLOWED},
+        {field: 'emails.1', code: ErrorCode.API_KEY_DOMAIN_NOT_ALLOWED},
+      ],
+    });
+    expect(await countEmails()).toBe(0);
+    const auth = {domainRestriction: {domainIds: [domain.id]}, apiKeyId: 'batch-sender'};
+    expect(results(await sendBatch(projectId, batch, {}, auth))).toHaveLength(2);
+    expect(await prisma.email.count({where: {projectId, apiKeyId: auth.apiKeyId}})).toBe(2);
+  });
 
   it('escapes variables in every email of a batch for a project that escapes them (fork D29)', async () => {
     await prisma.project.update({where: {id: projectId}, data: {escapeVariables: true}});
@@ -218,7 +259,7 @@ describe('POST /v1/send/batch', () => {
   it('reads a template and checks a sender once for the whole batch', async () => {
     const template = await factories.createTemplate({projectId, from: 'summary@example.com', type: 'TRANSACTIONAL'});
     const findTemplate = vi.spyOn(runtimePrisma.template, 'findUnique');
-    const findDomain = vi.spyOn(runtimePrisma.domain, 'findFirst');
+    const findDomain = vi.spyOn(runtimePrisma.domain, 'findUnique');
 
     const emails = results(
       await sendBatch(projectId, [
@@ -276,10 +317,10 @@ describe('POST /v1/send/batch', () => {
   it('reports an email that fails, and sends the rest', async () => {
     // The emails are sent at once, so the refusal goes by recipient rather than by call.
     const grace = await factories.createContact({projectId, email: 'grace@example.com'});
-    const send = EmailService.sendTransactionalEmail.bind(EmailService);
-    vi.spyOn(EmailService, 'sendTransactionalEmail').mockImplementation(async params => {
+    const send = EmailService.enqueue.bind(EmailService);
+    vi.spyOn(EmailService, 'enqueue').mockImplementation(async params => {
       if (params.contactId === grace.id) {
-        throw new HttpException(429, 'Transactional limit reached');
+        throw new HttpException(429, 'Transactional limit reached', ErrorCode.BILLING_LIMIT_EXCEEDED);
       }
       return send(params);
     });

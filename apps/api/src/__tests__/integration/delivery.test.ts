@@ -1,5 +1,6 @@
 import {EmailStatus, EmailSourceType, TemplateType} from '@plunk/db';
-import type {SendEmailJobData, SendEmailResult} from '@plunk/types';
+import type {SendEmailJobData} from '../../jobs/jobData.js';
+import type {SendEmailResult} from '@plunk/types';
 import type {Job} from 'bullmq';
 import type {NextFunction, Request, Response} from 'express';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -11,14 +12,12 @@ import {processEmailJob} from '../../jobs/email-processor.js';
 import {requeueOverdueScheduledEmails} from '../../jobs/scheduled-email-sweep-processor.js';
 import {BillingLimitService} from '../../services/BillingLimitService.js';
 import {EmailService} from '../../services/EmailService.js';
-import {QueueService, emailQueue} from '../../services/QueueService.js';
+import {emailQueue} from '../../jobs/queues.js';
+import {ProjectStatusService} from '../../services/ProjectStatusService.js';
 import {SecurityService} from '../../services/SecurityService.js';
 
 vi.mock('../../services/SESService.js', () => ({
-  sendRawEmail: vi.fn(async () => ({messageId: `ses-${Math.random()}`})),
-  // Fork (D06): the processor builds the message, then submits it.
-  buildRawEmail: vi.fn(() => ({source: '', destinations: [], configurationSetName: '', mime: ''})),
-  submitRawEmail: vi.fn(async () => ({messageId: `ses-${Math.random()}`})),
+  sendRaw: vi.fn(async () => ({messageId: `ses-${Math.random()}`})),
   getSendingQuota: vi.fn(async () => null),
 }));
 
@@ -52,7 +51,7 @@ let templateId: string;
 function send(body: Record<string, unknown>): Promise<{emails: SendEmailResult[]}> {
   return new Promise((resolve, reject) => {
     const res = {
-      locals: {auth: {type: 'secret', projectId}},
+      locals: {auth: {type: 'apiKey', projectId}},
       status: () => res,
       json: (payload: {data: {emails: SendEmailResult[]}}) => resolve(payload.data),
     } as unknown as Response;
@@ -135,9 +134,13 @@ describe('Transactional delivery', () => {
     });
 
     it('holds a project-scoped notification for every recipient', async () => {
-      const result = await sendTemplate('ana@acme.test', {throttle: {window: '24h', scope: 'project'}}, {
-        to: ['ana@acme.test', 'tom@acme.test'],
-      });
+      const result = await sendTemplate(
+        'ana@acme.test',
+        {throttle: {window: '24h', scope: 'project'}},
+        {
+          to: ['ana@acme.test', 'tom@acme.test'],
+        },
+      );
 
       expect(result.emails.map(e => e.status)).toEqual(['queued', 'throttled']);
     });
@@ -145,7 +148,9 @@ describe('Transactional delivery', () => {
     it('lets exactly one of several concurrent sends through', async () => {
       await factories.createContact({projectId, email: 'ana@acme.test', subscribed: true});
 
-      const results = await Promise.all(Array.from({length: 5}, () => sendTemplate('ana@acme.test', {throttle: '24h'})));
+      const results = await Promise.all(
+        Array.from({length: 5}, () => sendTemplate('ana@acme.test', {throttle: '24h'})),
+      );
 
       const statuses = results.map(r => r.emails[0]!.status);
       expect(statuses.filter(s => s === 'queued')).toHaveLength(1);
@@ -277,7 +282,7 @@ describe('Transactional delivery', () => {
     it('is cancelled, with its claim released, when the project is disabled', async () => {
       const {emails} = await sendTemplate('ana@acme.test', {at: inHours(2), throttle: '24h'});
 
-      await QueueService.cancelAllProjectJobs(projectId);
+      await ProjectStatusService.pause(projectId, 'MANUAL');
 
       const email = await prisma.email.findUniqueOrThrow({where: {id: emails[0]!.email!}});
       expect(email.status).toBe(EmailStatus.CANCELLED);
@@ -298,7 +303,10 @@ describe('Transactional delivery', () => {
 
   it('keeps scheduled and cancelled emails out of the bounce rate', async () => {
     const {emails} = await sendTemplate('ana@acme.test');
-    await prisma.email.update({where: {id: emails[0]!.email!}, data: {status: EmailStatus.BOUNCED, bouncedAt: new Date()}});
+    await prisma.email.update({
+      where: {id: emails[0]!.email!},
+      data: {status: EmailStatus.BOUNCED, bouncedAt: new Date()},
+    });
     for (let i = 0; i < 3; i++) {
       const scheduled = await sendTemplate(`queue${i}@acme.test`, {at: inHours(2)});
       if (i === 0) {

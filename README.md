@@ -1,7 +1,7 @@
 > **Fork notice:** this repository is a fork of [useplunk/plunk](https://github.com/useplunk/plunk).
 > Every difference from upstream is documented in [FORK.md](FORK.md).
 
-![card.png](https://www.useplunk.com/api/og?title=Open-Source%0AEmail%20Platform&description=%240.001+per+email.+No+contact+limits.+Free+to+self-host.)
+![card.png](https://www.useplunk.com/api/og?title=Open-Source%0AEmail%20Platform&description=%E2%82%AC0.001+per+email.+No+contact+limits.+Free+to+self-host.)
 
 <h1 align="center">Plunk</h1>
 
@@ -24,7 +24,7 @@
 
 ## Introduction
 
-Transactional emails, marketing campaigns, and workflow automation — in one platform. Self-hostable, $0.001 per email, no contact limits.
+Transactional emails, marketing campaigns, and workflow automation — in one platform. Self-hostable, €0.001 per email, no contact limits.
 
 An open-source, self-hosted alternative to tools [SendGrid](https://sendgrid.com/), [Resend](https://resend.com) or [Mailgun](https://www.mailgun.com/).
 
@@ -47,11 +47,53 @@ via [GitHub Sponsors](https://github.com/sponsors/driaug).
 
 ## Self-hosting Plunk
 
-The easiest way to self-host Plunk is by using the `plunk` Docker image.
-You can pull the latest image from [Github](https://github.com/useplunk/plunk/pkgs/container/plunk).
+Use the version in [docker-compose.yml](docker-compose.yml) and pin its digest from the
+[release table](FORK.md#releases). The image runs migrations at startup. Before upgrading from 0.18,
+read the [migration and rollback notes](FORK.md#rollback-notes). The old application requires a column
+that upstream removes. Back up PostgreSQL and verify that the backup restores before you upgrade.
 
-A complete guide on how to deploy Plunk can be found in
-the [documentation](https://docs.useplunk.com/self-hosting/introduction).
+## Working on this fork
+
+Use Node.js 24.22.1 or later in the 24 series and the pnpm version in [package.json](package.json).
+Run `corepack enable pnpm` with Node 24, then `pnpm install --frozen-lockfile`. Keep the lockfile in sync.
+The API and BullMQ worker run as separate processes. The API accepts a send, PostgreSQL records the
+email, Redis queues the job, and the worker submits it to SES. An HTTP health check only tests the API.
+Check the worker, queue and email statuses separately.
+
+### Local setup
+
+1. Start disposable PostgreSQL, Redis and MinIO with `pnpm services:up`. Check the ports in
+   [the development Compose file](docker/docker-compose.dev.yml) first.
+2. Copy the example environment file in each of `apps/api`, `apps/web`, `apps/landing`, `apps/wiki` and
+   `packages/db` to `.env` in the same directory if absent. Tests read a separate root `.env` based on
+   [the API example](apps/api/.env.example). Set both database URLs to local PostgreSQL. Use test credentials.
+   Never point the suite at shared data. It truncates tables in worker databases and uses Redis database numbers.
+3. Run `pnpm build --filter=@plunk/shared`, then `pnpm --filter @plunk/db migrate:prod` on the local database.
+   Run `pnpm dev`, or start the API and worker with `pnpm --filter api dev:server` and `pnpm --filter api dev:worker`.
+   Use `pnpm dev --filter=web` for the dashboard. Regenerate Prisma with `pnpm --filter @plunk/db db:generate`
+   after schema changes.
+
+### Implementation and verification
+
+- Keep API contracts in `packages/types`, shared validators in `packages/shared`, Prisma in `packages/db`,
+  shared components in `packages/ui` and platform mail in `packages/email`. Keep app components under
+  `src/components`. Use strict TypeScript, type-only imports and an underscore for unused parameters.
+  Group built-in, external, internal, parent and sibling imports in that order.
+- Design for millions of contacts. Use indexed cursor queries, bounded batches and background jobs for
+  bulk work. Avoid queries per row. Check JSON queries and GIN indexes with representative query plans.
+  Cache expensive counts where stale values are safe. Aim for reads under 200 ms and writes under 500 ms.
+- Keep environment settings consistent across [development](apps/api/.env.example),
+  [self-hosting](.env.self-host.example), Compose and [the reference](apps/wiki/content/docs/self-hosting/environment-variables.mdx).
+  Document scope and defaults once. Never commit secrets. Set public build variables separately from runtime settings.
+- Run `pnpm lint`, `pnpm test:run`, `pnpm build`, `pnpm --filter wiki generate-docs` and
+  `node scripts/fork/typecheck-changed-tests.mjs --working-tree`. If Prisma reports a missing relation,
+  check the database URLs and migration status before changing data.
+- Record every difference from upstream in [FORK.md](FORK.md) in the same PR. Keep fork settings generic.
+  Follow its [schema policy](FORK.md#policy). Never edit upstream migrations or reformat the entire schema.
+  Run `node scripts/fork/audit-divergence.mjs --working-tree`. Ask the operator before any destructive
+  operation or a change that could widen access or a campaign audience.
+- Use a merge commit for an [upstream sync](FORK.md#sync-with-upstream). Follow the
+  [release procedure](FORK.md#releases) to verify and promote the same image digest.
 
 ## Community
 

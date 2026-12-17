@@ -1,8 +1,10 @@
 import {Controller, Get} from '@overnightjs/core';
+import type {ConfigResponse} from '@plunk/types';
 import type {Request, Response} from 'express';
 
 import {
   API_URI,
+  AUTHENTIK_OAUTH_ENABLED,
   AWS_SES_REGION,
   DASHBOARD_URI,
   DISABLE_SIGNUPS,
@@ -20,8 +22,12 @@ import {
   SOURCE_CODE_URL,
   STRIPE_ENABLED,
   TRACKING_TOGGLE_ENABLED,
+  TURNSTILE_ENABLED,
+  TURNSTILE_SITE_KEY,
+  TWO_FACTOR_ENABLED,
   WIKI_URI,
 } from '../app/constants.js';
+import {CatchAsync} from '../utils/asyncHandler.js';
 
 @Controller('config')
 export class Config {
@@ -30,7 +36,8 @@ export class Config {
    * Expose a unified view of instance capabilities and feature flags for frontends.
    */
   @Get('')
-  public getConfig(req: Request, res: Response) {
+  @CatchAsync
+  public getConfig(req: Request, res: Response<ConfigResponse>) {
     return res.status(200).json({
       environment: NODE_ENV,
       urls: {
@@ -47,11 +54,18 @@ export class Config {
           s3Enabled: S3_ENABLED,
         },
         authProviders: {
+          authentik: AUTHENTIK_OAUTH_ENABLED,
           github: GITHUB_OAUTH_ENABLED,
           google: GOOGLE_OAUTH_ENABLED,
         },
         signup: {
           signupsDisabled: DISABLE_SIGNUPS,
+        },
+        captcha: {
+          turnstileSiteKey: TURNSTILE_ENABLED ? TURNSTILE_SITE_KEY : null,
+        },
+        twoFactor: {
+          enabled: TWO_FACTOR_ENABLED,
         },
         email: {
           trackingToggleEnabled: TRACKING_TOGGLE_ENABLED,

@@ -49,14 +49,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: pnpm/action-setup@v4
+
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.22.1'
-          cache: 'yarn'
+          cache: 'pnpm'
 
       - name: Install dependencies
-        run: yarn install --immutable
+        run: pnpm install --frozen-lockfile
 
       - name: Setup minimal env (for build)
         run: |
@@ -77,7 +79,7 @@ jobs:
 
       # Unlike the upstream "Type check" step, these fail the job on type errors.
       - name: Type check API and SMTP relay
-        run: yarn build --filter="api" --filter="smtp"
+        run: pnpm build --filter="api" --filter="smtp"
 
       - name: Type check the fork's test code
         run: node scripts/fork/typecheck-changed-tests.mjs
@@ -85,4 +87,4 @@ jobs:
       - name: Validate the API reference
         run: |
           node -e "JSON.parse(require('fs').readFileSync('apps/wiki/openapi.json', 'utf8'))"
-          yarn workspace wiki generate-docs
+          pnpm --filter wiki generate-docs

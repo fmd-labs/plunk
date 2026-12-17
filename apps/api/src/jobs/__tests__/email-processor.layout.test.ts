@@ -1,6 +1,6 @@
 import {CampaignStatus, EmailSourceType, EmailStatus} from '@plunk/db';
-import type {SendEmailJobData} from '@plunk/types';
-import {toPrismaJson} from '@plunk/types';
+import type {SendEmailJobData} from '../../jobs/jobData.js';
+import {toPrismaJson} from '../../database/json.js';
 import type {Job} from 'bullmq';
 import {simpleParser} from 'mailparser';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -12,7 +12,7 @@ import {processEmailJob} from '../email-processor';
 
 const sesMocks = vi.hoisted(() => ({
   getSendingQuota: vi.fn(),
-  submitRawEmail: vi.fn(),
+  sendRaw: vi.fn(),
 }));
 
 // Messages are built for real; only the submission to SES is faked.
@@ -22,7 +22,7 @@ vi.mock('../../services/SESService.js', async importOriginal => ({
 }));
 
 vi.mock('../../services/MeterService.js', () => ({
-  MeterService: {recordEmailSent: vi.fn().mockResolvedValue(undefined)},
+  MeterService: {recordDelivered: vi.fn().mockResolvedValue(undefined)},
 }));
 
 function job(emailId: string) {
@@ -46,7 +46,7 @@ describe('email processor with a layout', () => {
   let projectId: string;
 
   beforeEach(async () => {
-    sesMocks.submitRawEmail.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
+    sesMocks.sendRaw.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
   });
@@ -74,8 +74,8 @@ describe('email processor with a layout', () => {
   }
 
   async function sentHtml() {
-    const [submitted] = sesMocks.submitRawEmail.mock.calls[0] as [{mime: string}];
-    return (await simpleParser(submitted.mime)).html || '';
+    const [submitted] = sesMocks.sendRaw.mock.calls[0] as [{raw: string}];
+    return (await simpleParser(submitted.raw)).html || '';
   }
 
   it("inlines the layout's CSS and leaves Plunk's footer out when the layout links to the unsubscribe page", async () => {
@@ -93,7 +93,10 @@ describe('email processor with a layout', () => {
 
   it.each([
     ['a comment', '<!-- <a href="http://localhost:3000/unsubscribe/{{ id }}">Leave</a> -->'],
-    ['an Outlook-only block', '<!--[if mso]><a href="http://localhost:3000/unsubscribe/{{ id }}">Leave</a><![endif]-->'],
+    [
+      'an Outlook-only block',
+      '<!--[if mso]><a href="http://localhost:3000/unsubscribe/{{ id }}">Leave</a><![endif]-->',
+    ],
   ])("keeps Plunk's footer when the layout's link is hidden in %s", async (_where, hidden) => {
     const email = await emailIn(
       '<html><head></head><body><div class="content">{{ content }}</div><!-- {{ unsubscribeUrl }} --></body></html>',

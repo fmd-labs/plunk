@@ -8,7 +8,8 @@ import {ApiKeys} from '../../controllers/ApiKeys.js';
 import {Campaigns} from '../../controllers/Campaigns.js';
 import {Contacts} from '../../controllers/Contacts.js';
 import {Domains} from '../../controllers/Domains.js';
-import {Emails, V1Emails} from '../../controllers/Emails.js';
+import {Emails} from '../../controllers/Emails.js';
+import {V1Emails} from '../../controllers/V1Emails.js';
 import {Layouts} from '../../controllers/Layouts.js';
 import {Segments} from '../../controllers/Segments.js';
 import {Templates} from '../../controllers/Templates.js';
@@ -16,7 +17,7 @@ import {Topics} from '../../controllers/Topics.js';
 import {Uploads} from '../../controllers/Uploads.js';
 import {HttpException} from '../../exceptions/index.js';
 import {SCOPED_ROUTES} from '../../services/ApiKeyScopes.js';
-import {ApiKeyService} from '../../services/ApiKeyService.js';
+import {ScopedApiKeyService} from '../../services/ScopedApiKeyService.js';
 
 /** The controllers the scope table names, as the API serves them, answering errors with their status. */
 function servedApp() {
@@ -52,7 +53,7 @@ describe('scoped API key routes', () => {
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
-    secret = (await ApiKeyService.create(projectId, {name: 'all', scopes: ['draft', 'sync']})).secret;
+    secret = (await ScopedApiKeyService.create(projectId, {name: 'all', scopes: ['draft', 'sync']})).secret;
   });
 
   const call = (method: Method, url: string) => {
@@ -77,6 +78,20 @@ describe('scoped API key routes', () => {
 
     expect(Object.keys(SCOPED_ROUTES).length).toBeGreaterThan(30);
     expect(unmatched).toEqual([]);
+  });
+
+  it('requires contact read access for a V1 key to render a test as a chosen contact', async () => {
+    const {key} = await factories.createApiKey({
+      projectId,
+      fullAccess: false,
+      permissions: {campaigns: 'write', emails: 'write'},
+    });
+    const answer = await request(app)
+      .post('/campaigns/00000000-0000-4000-8000-000000000000/test')
+      .set('Authorization', `Bearer ${key}`)
+      .send({email: 'member@example.org', contactId: '00000000-0000-4000-8000-000000000001'});
+    expect(answer.status).toBe(403);
+    expect(answer.body).toEqual({message: 'This API key needs contacts: read.'});
   });
 
   it('refuses every other route, method and spelling', async () => {

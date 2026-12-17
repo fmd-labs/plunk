@@ -1,18 +1,19 @@
 import type {Template} from '@plunk/db';
 import {Prisma} from '@plunk/db';
+import type {TemplateSchemas} from '@plunk/shared';
 import type {PaginatedResponse} from '@plunk/types';
+import type {z} from 'zod';
 
+import type {ApiKeyDomainRestriction} from '../middleware/authContext.js';
 import {prisma} from '../database/prisma.js';
 import {HttpException} from '../exceptions/index.js';
 import type {ListSort} from '../utils/listSort.js';
 import {buildEmailFieldsUpdate} from '../utils/modelUpdate.js';
 import {type ChangedBy, createdBy, updatedBy} from '../utils/keyAttribution.js';
 import {LayoutService} from './LayoutService.js';
+import {DomainService} from './DomainService.js';
 
 export class TemplateService {
-  /**
-   * Get all templates for a project with pagination
-   */
   public static async list(
     projectId: string,
     page = 1,
@@ -56,9 +57,6 @@ export class TemplateService {
     };
   }
 
-  /**
-   * Get a single template by ID
-   */
   public static async get(projectId: string, templateId: string): Promise<Template> {
     const template = await prisma.template.findFirst({
       where: {
@@ -74,24 +72,9 @@ export class TemplateService {
     return template;
   }
 
-  /**
-   * Create a new template
-   */
   public static async create(
     projectId: string,
-    data: {
-      name: string;
-      description?: string;
-      subject: string;
-      body: string;
-      from: string;
-      fromName?: string | null;
-      replyTo?: string | null;
-      type?: Template['type'];
-      /** Fork (D34): the layout the body is sent in; left out, the project's default; `null`, none. */
-      layoutId?: string | null;
-    },
-    // Fork (D37): the scoped API key that creates it.
+    data: z.infer<typeof TemplateSchemas.create>,
     by?: ChangedBy,
   ): Promise<Template> {
     return prisma.template.create({
@@ -111,25 +94,10 @@ export class TemplateService {
     });
   }
 
-  /**
-   * Update a template
-   */
   public static async update(
     projectId: string,
     templateId: string,
-    data: {
-      name?: string;
-      description?: string;
-      subject?: string;
-      body?: string;
-      from?: string;
-      fromName?: string | null;
-      replyTo?: string | null;
-      type?: Template['type'];
-      /** Fork (D34): the layout the body is sent in; `null` removes it. */
-      layoutId?: string | null;
-    },
-    // Fork (D37): the scoped API key behind the change.
+    data: z.infer<typeof TemplateSchemas.update>,
     by?: ChangedBy,
   ): Promise<Template> {
     // Verify template exists and belongs to project
@@ -156,14 +124,10 @@ export class TemplateService {
     });
   }
 
-  /**
-   * Delete a template
-   */
   public static async delete(projectId: string, templateId: string): Promise<void> {
     // Verify template exists and belongs to project
     await this.get(projectId, templateId);
 
-    // Check if template is used in any workflows
     const workflowSteps = await prisma.workflowStep.count({
       where: {
         templateId,
@@ -263,13 +227,17 @@ export class TemplateService {
     return {updated: 0};
   }
 
-  /**
-   * Duplicate a template
-   */
-  public static async duplicate(projectId: string, templateId: string, by?: ChangedBy): Promise<Template> {
+  public static async duplicate(
+    projectId: string,
+    templateId: string,
+    domainRestriction?: ApiKeyDomainRestriction | null,
+    by?: ChangedBy,
+  ): Promise<Template> {
     const template = await this.get(projectId, templateId);
 
-    // Create a new template with the same data
+    // A key limited to some domains must not copy out a template that sends from another.
+    await DomainService.verifySenders([template.from], projectId, domainRestriction);
+
     return prisma.template.create({
       data: {
         projectId,
@@ -287,9 +255,6 @@ export class TemplateService {
     });
   }
 
-  /**
-   * Get template usage statistics
-   */
   public static async getUsage(projectId: string, templateId: string) {
     // Verify template exists and belongs to project
     await this.get(projectId, templateId);

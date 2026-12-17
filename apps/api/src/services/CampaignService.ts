@@ -1,23 +1,18 @@
 import type {Campaign, Contact} from '@plunk/db';
 import {CampaignAudienceType, CampaignStatus, EmailSourceType, EmailStatus, Prisma, TemplateType} from '@plunk/db';
-import {compileTemplate, pacedBatchSize, pacedDelayMs} from '@plunk/shared';
-import type {
-  CampaignBatchJobData,
-  CampaignListResponse,
-  CampaignRecipient,
-  CampaignRecipientType,
-  CreateCampaignData,
-  CursorPaginatedResponse,
-  FilterCondition,
-  UpdateCampaignData,
-} from '@plunk/types';
-import {fromPrismaJson, toPrismaJson} from '@plunk/types';
+import {ARCHIVABLE_CAMPAIGN_STATUSES, type CampaignSchemas, compileTemplate, pacedBatchSize, pacedDelayMs} from '@plunk/shared';
+import type {CampaignListResponse, CampaignRecipient, CampaignRecipientType, CampaignStats, CursorPaginatedResponse} from '@plunk/types';
+import type {FilterCondition} from '@plunk/shared';
 import {randomUUID} from 'node:crypto';
 import signale from 'signale';
+import type {z} from 'zod';
 
+import {fromPrismaJson, toPrismaJson} from '../database/json.js';
+import type {ApiKeyDomainRestriction} from '../middleware/authContext.js';
+import type {CampaignBatchJobData} from '../jobs/jobData.js';
 import {prisma} from '../database/prisma.js';
 import {redis} from '../database/redis.js';
-import {HttpException} from '../exceptions/index.js';
+import {ErrorCode, HttpException} from '../exceptions/index.js';
 import type {ListSort} from '../utils/listSort.js';
 import {buildEmailFieldsUpdate} from '../utils/modelUpdate.js';
 import {type ChangedBy, createdBy, updatedBy} from '../utils/keyAttribution.js';
@@ -30,7 +25,9 @@ import {composeBody, LayoutService} from './LayoutService.js';
 import {EmailService} from './EmailService.js';
 import {linkVariables, listManagementUrls} from './ListManagementUrls.js';
 import {NtfyService} from './NtfyService.js';
+import {ProjectService} from './ProjectService.js';
 import {QueueService} from './QueueService.js';
+import {templateVariables} from './templateVariables.js';
 import {SegmentService} from './SegmentService.js';
 import {TopicService} from './TopicService.js';
 import {Keys} from './keys.js';
@@ -41,26 +38,12 @@ import {SES_OUTCOME_UNKNOWN} from '../utils/sesSendFailure.js';
 const BATCH_SIZE = 500; // Number of emails to process per batch (increased for better performance)
 
 /** Fork (D36): whether an update changes only the campaign's pace, the one change a sending campaign takes. */
-function isPaceOnly(data: UpdateCampaignData): boolean {
+function isPaceOnly(data: z.infer<typeof CampaignSchemas.update>): boolean {
   return (
     data.sendsPerHour !== undefined &&
     Object.entries(data).every(([field, value]) => field === 'sendsPerHour' || value === undefined)
   );
 }
-
-/**
- * Statuses a campaign may be archived from.
- *
- * SCHEDULED and SENDING are excluded deliberately: archiving hides a campaign from the
- * default list, and both of those still need the operator's attention -- one is about to
- * send, the other is mid-flight -- so hiding them would let a campaign change state, and
- * potentially fail, out of sight. Restoring is unrestricted; it only ever reveals.
- */
-const ARCHIVABLE_STATUSES: readonly CampaignStatus[] = [
-  CampaignStatus.DRAFT,
-  CampaignStatus.SENT,
-  CampaignStatus.CANCELLED,
-];
 
 export class CampaignService {
   /**
@@ -68,7 +51,7 @@ export class CampaignService {
    */
   public static async create(
     projectId: string,
-    data: CreateCampaignData,
+    data: z.input<typeof CampaignSchemas.create>,
     // Fork (D37): the scoped API key that creates it.
     by?: ChangedBy,
   ): Promise<Campaign> {
@@ -93,14 +76,11 @@ export class CampaignService {
       }
     }
 
-    // Validate condition if provided
-    if (data.audienceType === CampaignAudienceType.FILTERED && data.audienceCondition) {
-      // This will throw if condition is invalid
+    if (data.audienceCondition) {
       SegmentService.validateCondition(data.audienceCondition);
       await TopicService.assertTopicFilters(projectId, data.audienceCondition);
     }
 
-    // Create campaign with initial recipient count of 0
     const campaign = await prisma.campaign.create({
       data: {
         projectId,
@@ -132,14 +112,12 @@ export class CampaignService {
       },
     });
 
-    // Calculate and update recipient count for the draft
     const recipientCount = await this.getRecipientCount(projectId, campaign);
     const updatedCampaign = await prisma.campaign.update({
       where: {id: campaign.id},
       data: {totalRecipients: recipientCount},
     });
 
-    // Send notification about campaign creation
     await NtfyService.notifyCampaignCreated(campaign.name, campaign.project.name, projectId);
 
     return updatedCampaign;
@@ -151,7 +129,7 @@ export class CampaignService {
   public static async update(
     projectId: string,
     campaignId: string,
-    data: UpdateCampaignData,
+    data: z.infer<typeof CampaignSchemas.update>,
     // Fork (D37): the scoped API key behind the change.
     by?: ChangedBy,
   ): Promise<Campaign> {
@@ -199,7 +177,6 @@ export class CampaignService {
       updateData.layout = data.layoutId ? {connect: {id: data.layoutId}} : {disconnect: true};
     }
 
-    // Handle campaign-specific fields
     if (data.type !== undefined) {
       updateData.type = data.type;
     }
@@ -217,7 +194,6 @@ export class CampaignService {
     }
 
     if (data.segmentId !== undefined) {
-      // Prevent changing segment on scheduled campaigns
       if (campaign.status === CampaignStatus.SCHEDULED) {
         throw new HttpException(400, 'Cannot change segment for scheduled campaigns');
       }
@@ -237,7 +213,6 @@ export class CampaignService {
       delete (updateData as Record<string, unknown>).segmentId;
     }
 
-    // Update the campaign first
     const updatedCampaign = await prisma.campaign.update({
       where: {id: campaignId},
       data: updateData,
@@ -262,9 +237,6 @@ export class CampaignService {
     return updatedCampaign;
   }
 
-  /**
-   * Get a campaign
-   */
   public static async get(projectId: string, campaignId: string): Promise<Campaign> {
     const campaign = await prisma.campaign.findFirst({
       where: {
@@ -372,7 +344,7 @@ export class CampaignService {
       throw new HttpException(404, 'Campaign not found');
     }
 
-    if (archived && !ARCHIVABLE_STATUSES.includes(campaign.status)) {
+    if (archived && !ARCHIVABLE_CAMPAIGN_STATUSES.includes(campaign.status)) {
       throw new HttpException(
         400,
         `Can only archive draft, sent or cancelled campaigns. This one is ${campaign.status.toLowerCase()}.`,
@@ -391,9 +363,6 @@ export class CampaignService {
     });
   }
 
-  /**
-   * Delete a campaign
-   */
   public static async delete(projectId: string, campaignId: string): Promise<void> {
     const campaign = await prisma.campaign.findUnique({
       where: {id: campaignId, projectId},
@@ -408,7 +377,6 @@ export class CampaignService {
       throw new HttpException(404, 'Campaign not found');
     }
 
-    // Can only delete draft campaigns
     if (campaign.status !== CampaignStatus.DRAFT) {
       throw new HttpException(400, 'Can only delete draft campaigns');
     }
@@ -417,7 +385,6 @@ export class CampaignService {
       where: {id: campaignId},
     });
 
-    // Send notification about campaign deletion
     await NtfyService.notifyCampaignDeleted(campaign.name, campaign.project.name, projectId);
   }
 
@@ -514,7 +481,7 @@ export class CampaignService {
         //    so reject the whole batch if any selected campaign is not archivable rather than
         //    quietly skipping it. Restoring has no such constraint -- it only ever reveals.
         if (archived) {
-          const notArchivable = owned.filter(c => !ARCHIVABLE_STATUSES.includes(c.status));
+          const notArchivable = owned.filter(c => !ARCHIVABLE_CAMPAIGN_STATUSES.includes(c.status));
 
           if (notArchivable.length > 0) {
             const count = notArchivable.length;
@@ -541,11 +508,18 @@ export class CampaignService {
     return {updated: 0};
   }
 
-  /**
-   * Duplicate a campaign
-   */
-  public static async duplicate(projectId: string, campaignId: string, by?: ChangedBy): Promise<Campaign> {
+  public static async duplicate(
+    projectId: string,
+    campaignId: string,
+    domainRestriction?: ApiKeyDomainRestriction | null,
+    by?: ChangedBy,
+  ): Promise<Campaign> {
     const campaign = await this.get(projectId, campaignId);
+
+    // A key limited to some domains must not copy out a campaign that sends from another.
+    if (domainRestriction) {
+      await DomainService.verifyEmailDomain(campaign.from, projectId, domainRestriction);
+    }
 
     // Create a new campaign with the same data but reset status and stats
     const duplicatedCampaign = await prisma.campaign.create({
@@ -578,7 +552,6 @@ export class CampaignService {
       },
     });
 
-    // Calculate and update recipient count
     const recipientCount = await this.getRecipientCount(projectId, duplicatedCampaign);
     return prisma.campaign.update({
       where: {id: duplicatedCampaign.id},
@@ -588,11 +561,17 @@ export class CampaignService {
 
   /**
    * Send campaign immediately or schedule for later
+   * @param origin The API key that asked, if any: its domain limit is checked and the campaign
+   *   records it as `sentByApiKeyId`. Dashboard sends pass nothing.
    */
-  public static async send(projectId: string, campaignId: string, scheduledFor?: Date): Promise<Campaign> {
+  public static async send(
+    projectId: string,
+    campaignId: string,
+    scheduledFor?: Date,
+    origin: {apiKeyId?: string; domainRestriction?: ApiKeyDomainRestriction | null} = {},
+  ): Promise<Campaign> {
     const campaign = await this.get(projectId, campaignId);
 
-    // Validate status
     if (campaign.status !== CampaignStatus.DRAFT && campaign.status !== CampaignStatus.SCHEDULED) {
       throw new HttpException(400, 'Campaign has already been sent or is currently sending');
     }
@@ -601,18 +580,22 @@ export class CampaignService {
     await TopicService.assertCampaign(projectId, campaign, {requireTopic: true, storedTopicId: campaign.topicId});
 
     // Get recipient count to validate there are contacts to send to
+    // Checked here rather than in the controller so every caller gets it: the sender may have been
+    // edited, or its domain unverified or removed, since the campaign was saved.
+    await DomainService.verifyEmailDomain(campaign.from, projectId, origin.domainRestriction);
+
+    const sentByApiKeyId = origin.apiKeyId ?? null;
+
     const recipientCount = await this.getRecipientCount(projectId, campaign);
 
     if (recipientCount === 0) {
       throw new HttpException(400, 'Campaign has no recipients');
     }
 
-    // Check billing limits before scheduling/sending the campaign
     // This ensures users cannot schedule campaigns that would exceed their quota
     if (STRIPE_ENABLED) {
       const limitCheck = await BillingLimitService.checkLimit(projectId, EmailSourceType.CAMPAIGN);
 
-      // If there's a limit set, verify the campaign won't exceed it
       if (limitCheck.limit !== null) {
         const projectedUsage = limitCheck.usage + recipientCount;
 
@@ -620,24 +603,24 @@ export class CampaignService {
           throw new HttpException(
             403,
             `Cannot ${scheduledFor ? 'schedule' : 'send'} campaign: would exceed billing limit. Current usage: ${limitCheck.usage}/${limitCheck.limit} emails, campaign recipients: ${recipientCount}. Upgrade your plan or reduce campaign recipients.`,
+            ErrorCode.BILLING_LIMIT_EXCEEDED,
           );
         }
       }
     }
 
     if (scheduledFor) {
-      // Schedule for later
       if (scheduledFor.getTime() <= Date.now()) {
         throw new HttpException(400, 'Scheduled time must be in the future');
       }
 
-      // Update campaign status
       const updatedCampaign = await prisma.campaign.update({
         where: {id: campaignId},
         data: {
           status: CampaignStatus.SCHEDULED,
           scheduledFor,
           totalRecipients: recipientCount,
+          sentByApiKeyId,
         },
         include: {
           project: {
@@ -646,10 +629,8 @@ export class CampaignService {
         },
       });
 
-      // Queue for scheduled sending
       await QueueService.scheduleCampaign(campaignId, scheduledFor);
 
-      // Send notification about campaign scheduled
       await NtfyService.notifyCampaignScheduled(
         updatedCampaign.name,
         updatedCampaign.project.name,
@@ -660,28 +641,26 @@ export class CampaignService {
 
       return updatedCampaign;
     } else {
-      // Send immediately - start the batch processing
-      await this.startSending(projectId, campaignId, recipientCount);
+      await this.startSending(projectId, campaignId, recipientCount, sentByApiKeyId);
 
       return this.get(projectId, campaignId);
     }
   }
 
   /**
-   * Start sending campaign (called immediately or when scheduled time arrives)
-   * Now uses cursor-based pagination for better performance with large recipient lists
+   * Start sending: now, or when a scheduled campaign's time arrives. Only one caller can move
+   * the campaign to SENDING, so two starts cannot both queue its first batch.
+   *
+   * @param sentByApiKeyId Omitted by the scheduled-campaign processor, which keeps what was recorded
+   *   when the campaign was scheduled.
    */
-  public static async startSending(projectId: string, campaignId: string, recipientCount?: number): Promise<void> {
+  public static async startSending(
+    projectId: string,
+    campaignId: string,
+    recipientCount?: number,
+    sentByApiKeyId?: string | null,
+  ): Promise<void> {
     const campaign = await this.get(projectId, campaignId);
-
-    // Validate status
-    if (
-      campaign.status !== CampaignStatus.DRAFT &&
-      campaign.status !== CampaignStatus.SCHEDULED &&
-      campaign.status !== CampaignStatus.SENDING
-    ) {
-      throw new HttpException(400, 'Campaign cannot be sent in its current status');
-    }
 
     // Fork (D32): the topics may have changed since the campaign was scheduled (turned on for a campaign
     // without a topic). Back to a draft rather than sending to nobody and finishing as sent.
@@ -706,53 +685,44 @@ export class CampaignService {
       recipientCount = await this.getRecipientCount(projectId, campaign);
     }
 
-    // Update campaign to SENDING status
     const sentAt = new Date();
-    const updatedCampaign = await prisma.campaign.update({
-      where: {id: campaignId},
+    const started = await prisma.campaign.updateMany({
+      where: {id: campaignId, projectId, status: {in: [CampaignStatus.DRAFT, CampaignStatus.SCHEDULED]}},
       data: {
         status: CampaignStatus.SENDING,
         totalRecipients: recipientCount,
         sentAt,
-      },
-      include: {
-        project: {
-          select: {name: true},
-        },
+        ...(sentByApiKeyId !== undefined && {sentByApiKeyId}),
       },
     });
 
-    // Send notification about campaign sending started
-    await NtfyService.notifyCampaignSendingStarted(
-      updatedCampaign.name,
-      updatedCampaign.project.name,
-      projectId,
-      recipientCount,
-    );
+    if (started.count === 0) {
+      throw new HttpException(400, 'Campaign cannot be sent in its current status');
+    }
 
-    // Queue first batch to start the cursor-based chain; its batches carry the send's token (fork D36)
-    await QueueService.queueCampaignBatch({
-      campaignId,
-      batchNumber: 1,
-      offset: 0,
-      limit: BATCH_SIZE,
-      sendToken: sentAt.getTime(),
-    });
+    const project = await prisma.project.findUnique({where: {id: projectId}, select: {name: true}});
+    await NtfyService.notifyCampaignSendingStarted(campaign.name, project?.name ?? '', projectId, recipientCount);
+
+    // The first batch starts the cursor chain
+    await QueueService.queueCampaignBatch({campaignId, batchNumber: 1, sendId: sentAt.getTime(), limit: BATCH_SIZE});
   }
 
   /**
-   * Process a single batch of campaign emails
-   * Now uses cursor-based pagination for better performance
+   * Queue one batch of the audience and the batch after it. Safe to run again: contacts that
+   * already have this campaign's email are skipped (in production a unique index on
+   * emails(campaignId, contactId) backs this against two runs at once).
+   *
+   * The send ends early, closed out with what it sent, when the billing limit leaves no room
+   * or the audience can no longer be built (its segment was deleted, say).
    */
-  public static async processBatch(
-    campaignId: string,
-    batchNumber: number,
-    offset: number,
-    limit: number,
-    cursor?: string,
-    // Fork (D36): the send the batch belongs to and the recipients the chain reached before it.
-    chain: Pick<CampaignBatchJobData, 'sendToken' | 'reached'> = {},
-  ): Promise<void> {
+  public static async processBatch({
+    campaignId,
+    batchNumber,
+    sendId,
+    reached: previousCount = 0,
+    limit,
+    cursor,
+  }: CampaignBatchJobData): Promise<void> {
     const campaign = await prisma.campaign.findUnique({
       where: {id: campaignId},
       include: {
@@ -763,7 +733,8 @@ export class CampaignService {
     });
 
     if (!campaign) {
-      throw new HttpException(404, 'Campaign not found');
+      signale.warn(`[CAMPAIGN] Campaign ${campaignId} no longer exists, skipping batch ${batchNumber}`);
+      return;
     }
 
     // Fork (D32): the topic's List-Id goes on each email, so mailbox providers tell its list apart.
@@ -783,25 +754,61 @@ export class CampaignService {
 
     // Fork (D36): a batch of an earlier send of this campaign, cancelled and sent again while the batch
     // waited, would send to its recipients twice. Batches queued before tokens existed carry none.
-    if (chain.sendToken !== undefined && chain.sendToken !== campaign.sentAt?.getTime()) {
+    if (sendId !== undefined && sendId !== campaign.sentAt?.getTime()) {
       signale.warn(`[CAMPAIGN] Batch ${batchNumber} of campaign ${campaignId} is from an earlier send, skipping`);
       return;
     }
 
-    // Get batch of recipients using cursor-based pagination; a smaller one for a paced campaign (fork D36)
-    const {contacts, nextCursor, hasMore} = await this.getRecipientsCursor(
+    // A send still waiting on an email when its project was halted stays SENDING, so its next
+    // batch must notice the halt itself, or it would keep queuing emails that can only fail
+    const project = await ProjectService.id(campaign.projectId);
+    if (project?.disabled && ProjectService.haltsPlannedWork(project.disabledReason)) {
+      signale.warn(`[CAMPAIGN] Project of campaign ${campaignId} is halted, ending the send at batch ${batchNumber}`);
+      await this.closeOutSend(campaignId);
+      return;
+    }
+
+    let page: Awaited<ReturnType<typeof this.getRecipientsCursor>>;
+    try {
+      page = await this.getRecipientsCursor(campaign.projectId, campaign, pacedBatchSize(campaign.sendsPerHour, limit), cursor);
+    } catch (error) {
+      // Retrying cannot fix an audience that no longer resolves; a database error can be retried
+      if (!(error instanceof HttpException)) {
+        throw error;
+      }
+      signale.error(`[CAMPAIGN] Audience of campaign ${campaignId} failed, ending the send: ${error.message}`);
+      await this.closeOutSend(campaignId);
+      return;
+    }
+
+    const transactional = campaign.type === TemplateType.TRANSACTIONAL;
+    const limitCheck = await BillingLimitService.checkLimit(
       campaign.projectId,
-      campaign,
-      pacedBatchSize(campaign.sendsPerHour, limit),
-      cursor,
+      transactional ? EmailSourceType.TRANSACTIONAL : EmailSourceType.CAMPAIGN,
     );
-    const reached = (chain.reached ?? 0) + contacts.length;
+    const room = !limitCheck.allowed
+      ? 0
+      : limitCheck.limit === null
+        ? Infinity
+        : Math.max(0, limitCheck.limit - limitCheck.usage);
+
+    const alreadyQueued = new Set(
+      (
+        await prisma.email.findMany({
+          where: {campaignId, contactId: {in: page.contacts.map(contact => contact.id)}},
+          select: {contactId: true},
+        })
+      ).map(email => email.contactId),
+    );
+    const contacts = page.contacts.filter(contact => !alreadyQueued.has(contact.id));
+    const toSend = contacts.slice(0, room);
+    const reached = previousCount + page.contacts.length;
 
     // Fork (D36): while batches remain, the campaign must not look done. `finalizeIfDone` runs after every
     // email and finishes the campaign once its emails reach `totalRecipients`, which an audience that
     // grew since the send started reaches before the chain ends: between paced batches, nothing is
     // pending. Kept above the recipients reached until the last batch sets the real count.
-    if (hasMore) {
+    if (page.hasMore) {
       await prisma.campaign.updateMany({
         where: {id: campaignId, totalRecipients: {lte: reached}},
         data: {totalRecipients: reached + 1},
@@ -815,74 +822,103 @@ export class CampaignService {
     const subjectTemplate = compileTemplate(campaign.subject);
     const bodyTemplate = compileTemplate(composed.body, {escapeHtml: campaign.project.escapeVariables});
 
-    // Queue emails for each contact
-    for (const contact of contacts) {
+    for (const contact of toSend) {
       try {
-        // Render template with contact data
-        const contactData =
-          contact.data && typeof contact.data === 'object' && !Array.isArray(contact.data) ? contact.data : {};
-        // Chosen before the email exists, so the links rendered into it can name it.
         const emailId = randomUUID();
-        const variables = {
-          id: contact.id,
-          email: contact.email,
-          ...contactData,
-          data: contactData,
-          ...EmailService.subscriptionUrls(contact, emailId, urlSettings),
-        };
+        const variables = {...templateVariables(contact), ...EmailService.subscriptionUrls(contact, emailId, urlSettings)};
 
-        const renderedSubject = subjectTemplate.render(variables);
-        const renderedBody = bodyTemplate.render(variables);
-
-        await EmailService.sendCampaignEmail({
+        await EmailService.enqueue({
+          kind: 'campaign',
           id: emailId,
           headers: renderedEmailHeaders({...listHeaders, ...composed.headers}),
           projectId: campaign.projectId,
           contactId: contact.id,
           campaignId: campaign.id,
-          templateId: undefined,
-          subject: renderedSubject,
-          body: renderedBody,
+          subject: subjectTemplate.render(variables),
+          body: bodyTemplate.render(variables),
           from: campaign.from,
           fromName: campaign.fromName || undefined,
           replyTo: campaign.replyTo || undefined,
-          isTransactional: campaign.type === TemplateType.TRANSACTIONAL,
+          transactional,
         });
       } catch (error) {
-        signale.error(`[CAMPAIGN] Failed to queue email for contact ${contact.id}:`, error);
-        // Continue with other contacts even if one fails
+        // A unique violation is another run of this batch that got there first
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) {
+          signale.error(`[CAMPAIGN] Failed to queue email for contact ${contact.id}:`, error);
+        }
       }
     }
 
-    // Queue next batch if there are more contacts; for a paced campaign, once this one's share of the
-    // hour has passed (fork D36)
-    if (hasMore && nextCursor) {
-      await QueueService.queueCampaignBatch(
-        {
-          campaignId,
-          batchNumber: batchNumber + 1,
-          offset: 0, // Not used with cursor pagination
-          limit,
-          cursor: nextCursor,
-          sendToken: chain.sendToken,
-          reached,
-        },
-        pacedDelayMs(campaign.sendsPerHour, contacts.length),
+    if (toSend.length < contacts.length) {
+      signale.warn(
+        `[CAMPAIGN] Billing limit reached for project ${campaign.projectId}, ending campaign ${campaignId} early`,
       );
-    } else {
-      // Last batch: reconcile totalRecipients to the actual number of emails created.
-      // Dynamic segments re-evaluate on each batch query, so contacts that left the
-      // segment after totalRecipients was calculated are silently skipped. Without this
-      // reconciliation, sentCount can never reach the original totalRecipients and the
-      // campaign remains stuck in SENDING forever.
-      const actualEmailCount = await prisma.email.count({where: {campaignId}});
+      await this.closeOutSend(campaignId);
+      return;
+    }
 
-      await prisma.campaign.update({
-        where: {id: campaignId},
-        data: {totalRecipients: actualEmailCount},
+    if (page.hasMore && page.nextCursor) {
+      await QueueService.queueCampaignBatch({
+        campaignId,
+        batchNumber: batchNumber + 1,
+        sendId,
+        reached,
+        limit,
+        cursor: page.nextCursor,
+      }, pacedDelayMs(campaign.sendsPerHour, page.contacts.length));
+    } else {
+      await this.closeOutSend(campaignId);
+    }
+  }
+
+  /**
+   * End a send whose batch chain is over, whether it ran to the last batch or was cut short.
+   * totalRecipients is reconciled to the emails actually created first: dynamic segments are
+   * re-evaluated on every batch, so contacts that left the segment mid-send were skipped, and
+   * without the reconcile sentCount could never reach the original total and the campaign
+   * would stay SENDING forever.
+   */
+  public static async closeOutSend(campaignId: string): Promise<void> {
+    const actualEmailCount = await prisma.email.count({where: {campaignId}});
+
+    await prisma.campaign.update({
+      where: {id: campaignId},
+      data: {totalRecipients: actualEmailCount},
+    });
+
+    await this.finalizeIfDone(campaignId);
+  }
+
+  /**
+   * Stop every campaign of a project that is being stopped for good. Scheduled campaigns are
+   * cancelled (re-enabling the project must not send them), and campaigns mid-send are closed
+   * out with what they sent so far. Their unsent emails must already have been failed, or the
+   * close-out leaves them SENDING.
+   */
+  public static async haltForProject(projectId: string): Promise<void> {
+    const scheduled = await prisma.campaign.findMany({
+      where: {projectId, status: CampaignStatus.SCHEDULED},
+      select: {id: true},
+    });
+
+    if (scheduled.length > 0) {
+      await prisma.campaign.updateMany({
+        where: {id: {in: scheduled.map(c => c.id)}, status: CampaignStatus.SCHEDULED},
+        data: {status: CampaignStatus.CANCELLED},
       });
 
-      await this.finalizeIfDone(campaignId);
+      for (const campaign of scheduled) {
+        await QueueService.cancelScheduledCampaign(campaign.id);
+      }
+    }
+
+    const sending = await prisma.campaign.findMany({
+      where: {projectId, status: CampaignStatus.SENDING},
+      select: {id: true},
+    });
+
+    for (const campaign of sending) {
+      await this.closeOutSend(campaign.id);
     }
   }
 
@@ -1005,8 +1041,8 @@ export class CampaignService {
    * Recompute a campaign's counters from the emails that carry them.
    *
    * This is the only path that writes them. It runs at finalization and then from
-   * the dirty-set sweep as events arrive -- never on read, which is what made the
-   * stats endpoint slow enough to notice.
+   * the dirty-set sweep as events arrive -- never on read, which would make the
+   * stats endpoint slow.
    *
    * One grouped pass over the campaign's emails, so the cost is O(campaign size)
    * and paid once. `unsubscribedCount` is deliberately absent: it is written together
@@ -1235,7 +1271,6 @@ export class CampaignService {
       throw new HttpException(400, 'Can only cancel scheduled or sending campaigns');
     }
 
-    // If scheduled, remove from queue
     if (campaign.status === CampaignStatus.SCHEDULED) {
       await QueueService.cancelScheduledCampaign(campaignId);
     }
@@ -1388,14 +1423,12 @@ export class CampaignService {
    * every 15s while a campaign is sending, so it has to stay a single indexed row
    * lookup.
    *
-   * Note what this means for a campaign that finalized before the counters were
-   * written by anything: the row is authoritative, so a zero here is reported as a
-   * zero no matter what the emails say. That is what the
-   * 20260824120000_backfill_campaign_engagement_counters migration repairs.
+   * The row is authoritative: a zero here is reported as a zero no matter what the
+   * emails say.
    *
    * `this.get` has already fetched the row, so the stats cost no further queries.
    */
-  public static async getStats(projectId: string, campaignId: string) {
+  public static async getStats(projectId: string, campaignId: string): Promise<CampaignStats> {
     const campaign = await this.get(projectId, campaignId);
 
     const {
@@ -1442,13 +1475,12 @@ export class CampaignService {
   /**
    * List the recipients a campaign lost to a bounce, a spam complaint or an opt-out.
    *
-   * Bounces and complaints select on `status`, which is served by the existing (campaignId, status) index, so
+   * Bounces and complaints select on `status`, which is served by the (campaignId, status) index, so
    * finding a campaign's few thousand bounces never reads its million sent rows. That is
    * only correct because `nextStatus` in the SES webhook makes BOUNCED and COMPLAINED
-   * terminal: before that guard, an Open arriving after a complaint -- the usual order,
-   * given SNS does not sequence its events -- overwrote the status and hid one complaint in
-   * five from exactly this query. Weakening that guard silently under-reports this list, so
-   * it is covered by its own test.
+   * terminal: SNS does not sequence its events, so an Open usually arrives after a
+   * complaint and would otherwise overwrite the status. Weakening that guard silently
+   * under-reports this list, so it is covered by its own test.
    *
    * Opt-outs have no status of their own -- an unsubscribed email is still DELIVERED or
    * OPENED -- so they select on `unsubscribedAt IS NOT NULL` instead, served by the partial
@@ -1576,6 +1608,7 @@ export class CampaignService {
     projectId: string,
     campaignId: string,
     testEmail: string,
+    domainRestriction?: ApiKeyDomainRestriction | null,
     contactId?: string,
   ): Promise<void> {
     const campaign = await prisma.campaign.findFirst({
@@ -1608,8 +1641,7 @@ export class CampaignService {
       throw new HttpException(403, 'Test emails can only be sent to project members');
     }
 
-    // Verify domain is registered and verified before sending
-    await DomainService.verifyEmailDomain(campaign.from, projectId);
+    await DomainService.verifyEmailDomain(campaign.from, projectId, domainRestriction);
 
     const project = campaign.project;
     const own = await this.ownTestContact(projectId, testEmail);
@@ -1665,11 +1697,9 @@ export class CampaignService {
         name: campaign.fromName || project.name || 'Plunk',
         email: campaign.from,
       },
-      to: [testEmail],
-      content: {
-        subject: `[TEST] ${subject}`,
-        html: assembled.html,
-      },
+      to: {email: testEmail},
+      subject: `[TEST] ${subject}`,
+      html: assembled.html,
       reply: campaign.replyTo || undefined,
       headers: assembled.headers,
       tracking: false, // Disable tracking for test emails
@@ -1749,7 +1779,8 @@ export class CampaignService {
   }
 
   /**
-   * Build WHERE clause for campaign recipients (async for segment lookups)
+   * The campaign's audience. The audience filter is ANDed with the subscription rule rather
+   * than merged into it, so a filter on `subscribed` cannot widen a marketing send.
    */
   private static async buildRecipientWhereAsync(
     projectId: string,
@@ -1765,13 +1796,26 @@ export class CampaignService {
       case CampaignAudienceType.ALL:
         return baseWhere;
 
-      case CampaignAudienceType.SEGMENT:
+      case CampaignAudienceType.SEGMENT: {
         if (!campaign.segmentId) {
           throw new HttpException(400, 'Segment ID is required for SEGMENT audience type');
         }
 
-        // Get segment and use its filters
-        return this.buildSegmentWhereAsync(projectId, campaign.segmentId, baseWhere);
+        const segment = await prisma.segment.findFirst({where: {id: campaign.segmentId, projectId}});
+        if (!segment) {
+          throw new HttpException(404, 'Segment not found');
+        }
+
+        // A static segment is its member list. A dynamic one is its condition, evaluated now: a
+        // tracked segment's member table is only refreshed every few minutes, so a send right
+        // after the segment was created or edited would go to a stale audience.
+        const segmentWhere: Prisma.ContactWhereInput =
+          segment.type === 'STATIC'
+            ? {segmentMemberships: {some: {segmentId: segment.id, exitedAt: null}}}
+            : await SegmentService.buildConditionClause(projectId, fromPrismaJson<FilterCondition>(segment.condition));
+
+        return {AND: [baseWhere, segmentWhere]};
+      }
 
       case CampaignAudienceType.FILTERED: {
         const condition = fromPrismaJson<FilterCondition>(campaign.audienceCondition);
@@ -1779,55 +1823,11 @@ export class CampaignService {
           throw new HttpException(400, 'Audience condition is required for FILTERED audience type');
         }
 
-        // Use the SegmentService to build the where clause from the condition
-        const segmentWhere = await SegmentService.buildConditionClause(projectId, condition);
-
-        return {
-          ...baseWhere,
-          ...segmentWhere,
-        };
+        return {AND: [baseWhere, await SegmentService.buildConditionClause(projectId, condition)]};
       }
 
       default:
         throw new HttpException(400, 'Invalid audience type');
     }
-  }
-
-  /**
-   * Build WHERE clause for segment-based campaigns
-   */
-  private static async buildSegmentWhereAsync(
-    projectId: string,
-    segmentId: string,
-    baseWhere: Prisma.ContactWhereInput,
-  ): Promise<Prisma.ContactWhereInput> {
-    // Fetch the segment to get its condition
-    const segment = await prisma.segment.findUnique({
-      where: {id: segmentId},
-    });
-
-    if (!segment) {
-      throw new HttpException(404, 'Segment not found');
-    }
-
-    if (segment.type === 'STATIC') {
-      return {
-        ...baseWhere,
-        segmentMemberships: {
-          some: {
-            segmentId,
-            exitedAt: null,
-          },
-        },
-      };
-    }
-
-    const condition = fromPrismaJson<FilterCondition>(segment.condition);
-    const segmentWhere = await SegmentService.buildConditionClause(projectId, condition);
-
-    return {
-      ...baseWhere,
-      ...segmentWhere,
-    };
   }
 }

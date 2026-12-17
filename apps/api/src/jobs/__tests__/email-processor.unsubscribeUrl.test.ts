@@ -1,5 +1,5 @@
 import {CampaignStatus, EmailSourceType, EmailStatus} from '@plunk/db';
-import type {SendEmailJobData} from '@plunk/types';
+import type {SendEmailJobData} from '../../jobs/jobData.js';
 import type {Job} from 'bullmq';
 import {simpleParser} from 'mailparser';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -10,7 +10,7 @@ import {processEmailJob} from '../email-processor';
 
 const sesMocks = vi.hoisted(() => ({
   getSendingQuota: vi.fn(),
-  submitRawEmail: vi.fn(),
+  sendRaw: vi.fn(),
 }));
 
 // Messages are built for real; only the submission to SES is faked.
@@ -20,7 +20,7 @@ vi.mock('../../services/SESService.js', async importOriginal => ({
 }));
 
 vi.mock('../../services/MeterService.js', () => ({
-  MeterService: {recordEmailSent: vi.fn().mockResolvedValue(undefined)},
+  MeterService: {recordDelivered: vi.fn().mockResolvedValue(undefined)},
 }));
 
 function job(emailId: string) {
@@ -44,7 +44,7 @@ describe('email processor with an unsubscribe URL template', () => {
   let projectId: string;
 
   beforeEach(async () => {
-    sesMocks.submitRawEmail.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
+    sesMocks.sendRaw.mockReset().mockResolvedValue({messageId: 'ses-message-id'});
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
     await prisma.project.update({
@@ -74,8 +74,8 @@ describe('email processor with an unsubscribe URL template', () => {
 
     await processEmailJob(job(email.id));
 
-    const [submitted] = sesMocks.submitRawEmail.mock.calls[0] as [{mime: string}];
-    const message = await simpleParser(submitted.mime);
+    const [submitted] = sesMocks.sendRaw.mock.calls[0] as [{raw: string}];
+    const message = await simpleParser(submitted.raw);
     const url = `https://example.com/u?t=abc&e=${email.id}`;
     // mailparser folds List-* headers into one object, so read the raw lines.
     const header = (name: string) =>
@@ -91,7 +91,7 @@ describe('email processor with an unsubscribe URL template', () => {
 
     await processEmailJob(job(email.id));
 
-    expect(sesMocks.submitRawEmail).not.toHaveBeenCalled();
+    expect(sesMocks.sendRaw).not.toHaveBeenCalled();
     const stored = await prisma.email.findUniqueOrThrow({where: {id: email.id}});
     expect(stored.status).toBe(EmailStatus.FAILED);
     expect(stored.error).toContain('unsubscribe URL template');

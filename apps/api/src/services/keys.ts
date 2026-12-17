@@ -1,10 +1,11 @@
 export const Keys = {
   User: {
     id(id: string): string {
-      return `account:id:${id}`;
+      // Old cached rows could carry a password hash and an encrypted authenticator secret.
+      return `account:v2:id:${id}`;
     },
     email(email: string): string {
-      return `account:${email}`;
+      return `account:v2:email:${email}`;
     },
     emailVerificationToken(token: string): string {
       return `auth:email_verification:${token}`;
@@ -21,6 +22,14 @@ export const Keys = {
     passwordChangeRateLimit(userId: string): string {
       return `auth:password_change_rate:${userId}`;
     },
+    /** A login that passed the password and still owes a second factor. Hash of userId and attempts. */
+    mfaChallenge(challenge: string): string {
+      return `auth:mfa_challenge:${challenge}`;
+    },
+    /** Failed second-factor attempts per user, across every login challenge and settings action. */
+    mfaAttempts(userId: string): string {
+      return `auth:mfa_attempts:${userId}`;
+    },
   },
   RateLimit: {
     /** Per-project token bucket for an API endpoint group. See middleware/rateLimit.ts. */
@@ -34,6 +43,10 @@ export const Keys = {
     },
     project(projectId: string): string {
       return `domain:project:${projectId}`;
+    },
+    /** DKIM, MAIL FROM and DMARC status of every domain in a project. */
+    authentication(projectId: string): string {
+      return `domain:authentication:${projectId}`;
     },
     verifiedEmail(domainId: string): string {
       return `domain:verified_email:${domainId}`;
@@ -52,10 +65,32 @@ export const Keys = {
     limitEmail(projectId: string, sourceType: string, year: number, month: string): string {
       return `billing:limit_email:${projectId}:${sourceType}:${year}-${month}`;
     },
+    /**
+     * Emails actually sent this month, incremented at send and never decremented. The usage
+     * count above is recomputed from Email rows, which deleting contacts or resetting the
+     * project removes; this is the floor that deletion cannot lower.
+     */
+    sent(projectId: string, sourceType: string, year: number, month: string): string {
+      return `billing:sent:${projectId}:${sourceType}:${year}-${month}`;
+    },
   },
   Security: {
     rates(projectId: string): string {
       return `security:${projectId}:rates`;
+    },
+    deliverability(projectId: string): string {
+      return `security:${projectId}:deliverability`;
+    },
+    /**
+     * Hash of `sent`, `bounces` and `complaints` for one project in one clock hour (`hour` is
+     * epoch hours). Survives deletion of the Email rows the rates are otherwise counted from.
+     */
+    counters(projectId: string, hour: number): string {
+      return `security:${projectId}:counters:${hour}`;
+    },
+    /** Set once a bounce or complaint for this SES message has been counted, so SNS redeliveries are not. */
+    suppressionCounted(messageId: string, metric: string): string {
+      return `security:counted:${metric}:${messageId}`;
     },
   },
   Activity: {
@@ -72,8 +107,9 @@ export const Keys = {
     },
   },
   Workflow: {
+    /** The project's enabled event triggers, as `{id, eventName}`. Rename on a shape change: old entries outlive a deploy. */
     enabled(projectId: string): string {
-      return `workflows:enabled:${projectId}`;
+      return `workflows:triggers:${projectId}`;
     },
   },
   Membership: {
@@ -146,15 +182,15 @@ export const Keys = {
     id(id: string): string {
       return `project:id:${id}`;
     },
-    secret(key: string): string {
-      return `project:secret:${key}`;
-    },
     public(key: string): string {
       return `project:public:${key}`;
     },
   },
   // Fork (D39): two-factor authentication.
   TwoFactor: {
+    stepUp(session: string, challenge: string): string {
+      return `two_factor:step_up:${session}:${challenge}`;
+    },
     /** A sign-in waiting for its second factor (or a passkey sign-in), by its one-time token. */
     signIn(token: string): string {
       return `two_factor:sign_in:${token}`;
@@ -182,6 +218,20 @@ export const Keys = {
     /** The challenge of a passkey being added. */
     passkeyRegistration(userId: string): string {
       return `two_factor:passkey_registration:${userId}`;
+    },
+  },
+  ApiKey: {
+    /** What authentication needs about a secret key, by the key's sha256. Never the plaintext key. */
+    hash(hash: string): string {
+      return `apikey:${hash}`;
+    },
+    /** Set for 5 minutes after lastUsedAt is written, so it is written at most that often. */
+    used(id: string): string {
+      return `apikey:used:${id}`;
+    },
+    /** A dashboard session that recently answered a second-factor prompt, by sha256 of its token. */
+    stepUp(sessionHash: string): string {
+      return `stepup:${sessionHash}`;
     },
   },
 } as const;

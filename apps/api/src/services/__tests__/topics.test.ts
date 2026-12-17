@@ -43,7 +43,7 @@ describe('topics', () => {
 
   async function recipients(campaign: {id: string}): Promise<string[]> {
     await prisma.campaign.update({where: {id: campaign.id}, data: {status: CampaignStatus.SENDING}});
-    await CampaignService.processBatch(campaign.id, 1, 0, 500);
+    await CampaignService.processBatch({campaignId: campaign.id, batchNumber: 1, limit: 500});
     const emails = await prisma.email.findMany({where: {campaignId: campaign.id}, include: {contact: true}});
     return emails.map(email => email.contact.email).sort();
   }

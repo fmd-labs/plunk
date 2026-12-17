@@ -1,3 +1,4 @@
+import {requirePermission} from '../middleware/permissions.js';
 import {Controller, Delete, Get, Middleware, Put} from '@overnightjs/core';
 import type {NextFunction, Request, Response} from 'express';
 import {LayoutSchemas, validateTemplate} from '@plunk/shared';
@@ -15,7 +16,7 @@ export class Layouts {
    * List the project's layouts
    */
   @Get('')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('templates', 'read'), requireEmailVerified])
   @CatchAsync
   public async list(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -28,7 +29,7 @@ export class Layouts {
    * Get one layout
    */
   @Get(':slug')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('templates', 'read'), requireEmailVerified])
   @CatchAsync
   public async get(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -42,7 +43,7 @@ export class Layouts {
    * Create the layout with this slug, or update it
    */
   @Put(':slug')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('templates', 'write'), requireEmailVerified])
   @CatchAsync
   public async upsert(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -69,7 +70,7 @@ export class Layouts {
    * Delete a layout; templates and draft campaigns in it go without one
    */
   @Delete(':slug')
-  @Middleware([requireAuth, requireEmailVerified])
+  @Middleware([requireAuth, requirePermission('templates', 'write'), requireEmailVerified])
   @CatchAsync
   public async delete(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;

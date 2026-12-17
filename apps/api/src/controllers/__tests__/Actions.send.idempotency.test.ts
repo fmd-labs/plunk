@@ -8,7 +8,8 @@ import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {ErrorCode, HttpException} from '../../exceptions';
 import {resumableIdempotency} from '../../middleware/idempotency';
 import {BillingLimitService} from '../../services/BillingLimitService';
-import {emailQueue, QueueService} from '../../services/QueueService';
+import {QueueService} from '../../services/QueueService';
+import {emailQueue} from '../../jobs/queues.js';
 import {TransactionalSendService} from '../../services/TransactionalSendService';
 import {Actions} from '../Actions';
 
@@ -38,7 +39,7 @@ async function send(projectId: string, body: unknown, key?: string): Promise<Out
     body,
   } as unknown as Request;
   const res = new EventEmitter() as unknown as Response & {statusCode: number};
-  res.locals = {auth: {type: 'secret', projectId}};
+  res.locals = {auth: {type: 'apiKey', projectId, permissions: {fullAccess: true, permissions: {}}}};
   res.statusCode = 200;
 
   const outcome = await new Promise<Outcome>(resolve => {

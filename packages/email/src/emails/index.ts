@@ -9,3 +9,6 @@ export {DomainVerifiedEmail} from './DomainVerified';
 export {DomainUnverifiedEmail} from './DomainUnverified';
 // Fork (D39)
 export {SecurityNoticeEmail} from './SecurityNotice';
+export {TwoFactorChangedEmail} from './TwoFactorChanged';
+export {ProjectSecurityNoticeEmail} from './ProjectSecurityNotice';
+export type {ProjectSecurityEvent} from './ProjectSecurityNotice';

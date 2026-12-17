@@ -9,7 +9,8 @@ import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {Actions} from '../../controllers/Actions';
 import {recordTerminalFailure, unknownOutcome} from '../../jobs/email-processor';
 import {sweepStalledEmails} from '../../jobs/email-stall-sweep-processor';
-import {emailQueue, QueueService} from '../QueueService';
+import {emailQueue} from '../../jobs/queues.js';
+import {QueueService} from '../QueueService';
 import {ThrottleService} from '../ThrottleService';
 import {TransactionalSendService} from '../TransactionalSendService';
 
@@ -25,7 +26,7 @@ type BatchResult = {status: string; email?: string | null; scheduledFor?: string
 function sendBatch(projectId: string, emails: unknown[]) {
   return new Promise<BatchResult[]>((resolve, reject) => {
     const res = {
-      locals: {auth: {type: 'apiKey', projectId}},
+      locals: {auth: {type: 'apiKey', projectId, permissions: {fullAccess: true, permissions: {}}}},
       status() {
         return this;
       },

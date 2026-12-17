@@ -78,7 +78,7 @@ for (const file of files.filter(file => file.startsWith(MIGRATIONS_DIR))) {
   } else if (!FORK_MIGRATION_NAME.test(migration)) {
     failures.push(
       `${file}: a fork migration's directory must be named <14-digit timestamp>_fork_<name>, in lowercase letters, ` +
-        'digits and _ (yarn workspace @plunk/db migrate:dev --name fork_<name> makes one)',
+        'digits and _ (pnpm --filter @plunk/db migrate:dev --name fork_<name> makes one)',
     );
   } else if (file.endsWith('.sql')) {
     for (const [pattern, problem] of FORBIDDEN_MIGRATION_SQL) {

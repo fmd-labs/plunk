@@ -7,7 +7,7 @@ import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {DASHBOARD_URI} from '../../app/constants';
 import {ErrorCode, HttpException, NotFound, ValidationError} from '../../exceptions';
 import {BillingLimitService} from '../../services/BillingLimitService';
-import {emailQueue} from '../../services/QueueService';
+import {emailQueue} from '../../jobs/queues.js';
 import {Actions} from '../Actions';
 
 /**
@@ -31,7 +31,7 @@ function send(projectId: string, body: unknown) {
   return new Promise<SendOutcome>(resolve => {
     let status = 200;
     const res = {
-      locals: {auth: {type: 'apiKey', projectId}},
+      locals: {auth: {type: 'apiKey', projectId, permissions: {fullAccess: true, permissions: {}}}},
       status(code: number) {
         status = code;
         return this;
@@ -476,7 +476,7 @@ describe('POST /v1/send', () => {
     const error = failure(await send(projectId, {to: 'ada@example.com', subject: 'Hi', body: '<p>Hi</p>', from}));
 
     expect(error).toBeInstanceOf(HttpException);
-    expect(error).toMatchObject({code: 403, errorCode: undefined});
+    expect(error).toMatchObject({code: 403, errorCode: ErrorCode.FORBIDDEN});
     expect(await prisma.contact.count({where: {projectId}})).toBe(0);
   });
 
@@ -490,7 +490,7 @@ describe('POST /v1/send', () => {
     const error = failure(await send(projectId, {to: 'ada@example.com', template: template.id}));
 
     expect(error).toBeInstanceOf(HttpException);
-    expect(error).toMatchObject({code: 400, errorCode: undefined});
+    expect(error).toMatchObject({code: 400, errorCode: ErrorCode.BAD_REQUEST});
     expect(await prisma.email.count({where: {projectId}})).toBe(0);
   });
 
@@ -509,7 +509,11 @@ describe('POST /v1/send', () => {
     );
 
     expect(error).toBeInstanceOf(HttpException);
-    expect(error).toMatchObject({code: 429, errorCode: undefined, message: 'Transactional limit reached'});
+    expect(error).toMatchObject({
+      code: 429,
+      errorCode: ErrorCode.BILLING_LIMIT_EXCEEDED,
+      message: 'Transactional limit reached',
+    });
     expect(await prisma.email.count({where: {projectId}})).toBe(0);
   });
 
