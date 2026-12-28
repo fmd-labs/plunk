@@ -234,6 +234,7 @@ It skips HTML comments and fenced code blocks.
   - `apps/api/src/utils/sesSendFailure.ts`
   - `apps/api/src/utils/__tests__/sesSendFailure.test.ts`
   - `apps/api/src/services/__tests__/SESService.sendClient.test.ts`
+  - `apps/api/src/services/__tests__/SESService.sendClient.sockets.test.ts`
   - `apps/api/src/services/__tests__/CampaignService.cancel.test.ts`
   - `apps/api/src/jobs/__tests__/process-email-job.test.ts`
   - `apps/api/src/jobs/__tests__/email-processor.test.ts`
@@ -243,6 +244,10 @@ It skips HTML comments and fenced code blocks.
   - Queued emails are submitted through a separate SES client that makes one attempt per call, with a 5 s connection
     timeout and a 30 s request timeout. The SDK's default retries resubmit a message after a timeout or a dropped
     connection, when SES may already have accepted it. Campaign test sends and all other SES calls keep those retries.
+  - That client closes a connection that has been idle for 20 s. SES closes one after about 29 s and does not announce
+    the limit, so a message sent on a pooled connection at that moment was dropped with an unknown outcome and never
+    sent again. A request in progress keeps the full 30 s. The other clients do not need this, as the SDK retries a
+    dropped connection.
   - A failed submission is classified by `classifySendFailure` (`utils/sesSendFailure.ts`). An SES answer of HTTP 429,
     5xx, throttling or a clock-skew error (by its code, a `SignatureDoesNotMatch` saying the signature expired or is
     not yet current, or any refusal after which the SDK corrected its clock), and a failure to connect (DNS, refused,

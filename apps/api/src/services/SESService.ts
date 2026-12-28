@@ -28,21 +28,38 @@ const clientConfig = {
 export const ses = new SES(clientConfig);
 
 /**
- * Client for submitting messages. It makes exactly one attempt per call: the SDK's own retries
- * would submit a message again after a timeout or a dropped connection, when SES may already have
- * accepted it. Callers decide what is safe to retry with `classifySendFailure`
+ * Create a client for submitting messages. It makes exactly one attempt per call: the SDK's own
+ * retries would submit a message again after a timeout or a dropped connection, when SES may already
+ * have accepted it. Callers decide what is safe to retry with `classifySendFailure`
  * (`utils/sesSendFailure.ts`). The timeouts keep an unresponsive connection from holding a worker
  * indefinitely.
+ *
+ * SES closes a connection that has been idle for about 29 seconds, without announcing the limit. A
+ * message sent on it at that moment fails with an unknown outcome, so the client closes idle
+ * connections well before. The agent's `timeout` does not apply to a request in progress, which has
+ * the full request timeout. It is given as options, not as an agent, so that the SDK keeps its
+ * defaults for everything else. Only `httpsAgent` is used for SES; `httpAgent` covers a plain HTTP
+ * endpoint.
  */
-const sendClient = new SES({
-  ...clientConfig,
-  maxAttempts: 1,
-  requestHandler: {
-    connectionTimeout: 5_000,
-    requestTimeout: 30_000,
-    throwOnRequestTimeout: true,
-  },
-});
+export function createSendClient({
+  idleSocketTimeout = 20_000,
+  endpoint,
+}: {idleSocketTimeout?: number; endpoint?: string} = {}) {
+  return new SES({
+    ...clientConfig,
+    ...(endpoint && {endpoint}),
+    maxAttempts: 1,
+    requestHandler: {
+      connectionTimeout: 5_000,
+      requestTimeout: 30_000,
+      throwOnRequestTimeout: true,
+      httpAgent: {timeout: idleSocketTimeout},
+      httpsAgent: {timeout: idleSocketTimeout},
+    },
+  });
+}
+
+const sendClient = createSendClient();
 
 /**
  * AWS STS Client, used only to look up the account the SES credentials belong to
