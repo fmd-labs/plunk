@@ -42,6 +42,13 @@ describe('SES clients', () => {
     });
   });
 
+  it('closes idle connections before SES does, and leaves the other agent settings to the SDK', async () => {
+    await sendRaw({source: 'from@example.com', destination: 'to@example.com', raw: ''});
+
+    // Options, not an agent: the SDK merges them into its defaults (keep-alive, the socket limit).
+    expect(lastSendClientConfig()).toHaveProperty('requestHandler.httpsAgent', {timeout: 20_000});
+  });
+
   it('keeps the SDK retries for test sends and every other call', async () => {
     await sendRawEmail({
       from: {name: 'Sender', email: 'from@example.com'},
